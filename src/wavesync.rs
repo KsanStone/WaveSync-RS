@@ -49,6 +49,7 @@ pub struct WaveSync {
     loudness_indicator: LoudnessIndicator,
     media_provider: Box<dyn MediaProvider>,
     media_texture: Option<(u64, egui::TextureHandle)>,
+    dynamic_colors: crate::ui::dynamic_accent::DynamicAccent,
 }
 
 /// Keep each translucent material's opacity when switching background modes.
@@ -115,6 +116,7 @@ pub enum ColorMode {
     #[default]
     Monochrome,
     Multicolor,
+    Dynamic,
 }
 
 #[cfg(test)]
@@ -132,13 +134,48 @@ mod color_tests {
             ColorMode::Monochrome
         );
         let mut data = WaveSyncAppData::default();
-        data.color_mode = ColorMode::Multicolor;
-        assert_eq!(
-            ron::from_str::<WaveSyncAppData>(&ron::to_string(&data).unwrap())
-                .unwrap()
-                .color_mode,
-            ColorMode::Multicolor
-        );
+        for mode in [
+            ColorMode::Monochrome,
+            ColorMode::Multicolor,
+            ColorMode::Dynamic,
+        ] {
+            data.color_mode = mode;
+            assert_eq!(
+                ron::from_str::<WaveSyncAppData>(&ron::to_string(&data).unwrap())
+                    .unwrap()
+                    .color_mode,
+                mode
+            );
+        }
+    }
+
+    #[test]
+    fn dynamic_uses_one_artwork_accent_for_all_monochrome_graph_paths() {
+        let accent = Color32::from_rgb(210, 130, 80);
+        let visuals = WaveSyncVisuals {
+            theme: catppuccin_egui::FRAPPE,
+            color_mode: ColorMode::Dynamic,
+            dynamic_accent: accent,
+            window_background: WindowBackground::Solid,
+            background_opacity: BackgroundOpacity::default(),
+        };
+        for color in [
+            visuals.wave_color(),
+            visuals.rms_color(),
+            visuals.vectorscope_color(),
+            visuals.stereo_color(),
+            visuals.color_end(),
+        ] {
+            assert_eq!(color, accent);
+        }
+        for gradient in [
+            visuals.spectrum_gradient(),
+            visuals.stereo_gradient(),
+            visuals.spectrogram_gradient(),
+        ] {
+            assert_eq!(gradient.stops.len(), 2);
+            assert_eq!(gradient.get(1.0), accent.to_normalized_gamma_f32());
+        }
     }
 
     #[test]
@@ -147,6 +184,7 @@ mod color_tests {
             let mut visuals = WaveSyncVisuals {
                 theme,
                 color_mode: ColorMode::Monochrome,
+                dynamic_accent: theme.blue,
                 window_background: WindowBackground::Solid,
                 background_opacity: BackgroundOpacity::default(),
             };
@@ -206,6 +244,7 @@ impl ColorMode {
         match self {
             Self::Monochrome => "Monochrome",
             Self::Multicolor => "Multicolor",
+            Self::Dynamic => "Dynamic",
         }
     }
 }
@@ -213,11 +252,20 @@ impl ColorMode {
 pub struct WaveSyncVisuals {
     theme: catppuccin_egui::Theme,
     color_mode: ColorMode,
+    dynamic_accent: Color32,
     window_background: WindowBackground,
     background_opacity: BackgroundOpacity,
 }
 
 impl WaveSyncVisuals {
+    fn monochrome_accent(&self) -> Color32 {
+        if self.color_mode == ColorMode::Dynamic {
+            self.dynamic_accent
+        } else {
+            self.theme.blue
+        }
+    }
+
     fn translucent_background(&self) -> bool {
         self.window_background.is_translucent()
     }
@@ -249,7 +297,7 @@ impl WaveSyncVisuals {
         if self.color_mode == ColorMode::Multicolor {
             self.theme.teal
         } else {
-            self.theme.blue
+            self.monochrome_accent()
         }
     }
 
@@ -257,7 +305,7 @@ impl WaveSyncVisuals {
         if self.color_mode == ColorMode::Multicolor {
             self.theme.green
         } else {
-            self.theme.blue
+            self.monochrome_accent()
         }
     }
 
@@ -265,12 +313,12 @@ impl WaveSyncVisuals {
         if self.color_mode == ColorMode::Multicolor {
             self.theme.pink
         } else {
-            self.theme.blue
+            self.monochrome_accent()
         }
     }
 
     pub fn spectrum_gradient(&self) -> Gradient {
-        if self.color_mode == ColorMode::Monochrome {
+        if self.color_mode != ColorMode::Multicolor {
             return Gradient::new(vec![
                 Stop::new(0.0, self.color_start()),
                 Stop::new(1.0, self.color_end()),
@@ -296,7 +344,7 @@ impl WaveSyncVisuals {
     }
 
     pub fn stereo_gradient(&self) -> Gradient {
-        if self.color_mode == ColorMode::Monochrome {
+        if self.color_mode != ColorMode::Multicolor {
             return self.spectrum_gradient();
         }
         Gradient::new(vec![
@@ -317,19 +365,19 @@ impl WaveSyncVisuals {
         if self.color_mode == ColorMode::Multicolor {
             self.theme.mauve
         } else {
-            self.theme.blue
+            self.monochrome_accent()
         }
     }
 
     pub fn color_start(&self) -> Color32 {
-        self.background_color(self.theme.blue, 25)
+        self.background_color(self.monochrome_accent(), 25)
     }
 
     pub fn color_end(&self) -> Color32 {
         if self.color_mode == ColorMode::Multicolor {
             self.theme.sapphire
         } else {
-            self.theme.blue
+            self.monochrome_accent()
         }
     }
 
@@ -365,7 +413,7 @@ impl WaveSyncVisuals {
                     self.theme.base
                 },
             ),
-            Stop::new(1.0, self.theme.blue),
+            Stop::new(1.0, self.monochrome_accent()),
         ])
         .unwrap()
     }
@@ -432,6 +480,7 @@ impl WaveSync {
             visuals: WaveSyncVisuals {
                 theme: theme_from_name(&theme_name),
                 color_mode,
+                dynamic_accent: theme_from_name(&theme_name).blue,
                 window_background,
                 background_opacity,
             },
@@ -440,6 +489,7 @@ impl WaveSync {
             loudness_indicator: LoudnessIndicator::new(),
             media_provider: platform_media_provider(),
             media_texture: None,
+            dynamic_colors: Default::default(),
         }
     }
 
@@ -627,6 +677,13 @@ impl AppHandler for WaveSync {
             self.visuals.window_background = data.window_background;
             self.visuals.background_opacity = data.background_opacity;
         }
+        let media = self.media_provider.current_media();
+        self.visuals.dynamic_accent = self.dynamic_colors.update(
+            media.as_ref().and_then(|media| media.artwork.as_ref()),
+            self.visuals.theme.blue,
+            self.visuals.theme.base,
+            delta_t,
+        );
         // Keep the theme's opaque window, popup and input fills. Material opacity
         // applies only to the app backdrop; floating UI must remain readable.
 
@@ -690,8 +747,8 @@ impl AppHandler for WaveSync {
                         drop(sources);
                         self.audio_service.update_source(current_value);
 
-                        if let Some(media) = self.media_provider.current_media() {
-                            media_card(ui, ctx, &media, &mut self.media_texture, height);
+                        if let Some(media) = &media {
+                            media_card(ui, ctx, media, &mut self.media_texture, height);
                         } else {
                             self.media_texture = None;
                         }
@@ -770,7 +827,7 @@ impl AppHandler for WaveSync {
                         egui::ComboBox::from_id_salt("graph_color_mode")
                             .selected_text(self.visuals.color_mode.label())
                             .show_ui(ui, |ui| {
-                                for mode in [ColorMode::Monochrome, ColorMode::Multicolor] {
+                                for mode in [ColorMode::Monochrome, ColorMode::Multicolor, ColorMode::Dynamic] {
                                     ui.selectable_value(&mut self.visuals.color_mode, mode, mode.label());
                                 }
                             });
