@@ -167,7 +167,7 @@ mod color_tests {
             assert_eq!(visuals.stereo_color(), theme.pink);
             assert_eq!(
                 visuals.spectrum_gradient().get(1.0),
-                theme.sky.to_normalized_gamma_f32()
+                theme.yellow.to_normalized_gamma_f32()
             );
             assert_eq!(
                 visuals.stereo_gradient().get(1.0),
@@ -177,6 +177,23 @@ mod color_tests {
                 visuals.spectrogram_gradient().get(1.0),
                 theme.yellow.to_normalized_gamma_f32()
             );
+            let spectrum = visuals.spectrum_gradient();
+            let waterfall = visuals.spectrogram_gradient();
+            assert_eq!(spectrum, waterfall); // Same normalized intensity scale in Solid mode.
+            for (level, color) in [
+                (0.5, theme.blue),
+                (0.68, theme.mauve),
+                (0.85, theme.peach),
+                (1.0, theme.yellow),
+            ] {
+                for (actual, expected) in spectrum
+                    .get(level)
+                    .into_iter()
+                    .zip(color.to_normalized_gamma_f32())
+                {
+                    assert!((actual - expected).abs() < 1e-6);
+                }
+            }
             assert!(visuals.spectrogram_gradient().stops.len() > 2);
             assert!(visuals.spectrum_gradient().stops.len() > 2);
             assert!(visuals.stereo_gradient().stops.len() > 2);
@@ -260,11 +277,20 @@ impl WaveSyncVisuals {
             ])
             .unwrap();
         }
+        self.level_gradient(self.theme.base)
+    }
+
+    /// One intensity scale for spectrum sections and waterfall pixels. The
+    /// theme supplies the hues; the stop positions encode their level ranges.
+    fn level_gradient(&self, floor: Color32) -> Gradient {
         Gradient::new(vec![
-            Stop::new(0.0, self.theme.base),
-            Stop::new(0.35, self.theme.base.lerp_to_gamma(self.theme.blue, 0.25)),
-            Stop::new(0.75, self.theme.blue),
-            Stop::new(1.0, self.theme.sky),
+            Stop::new(0.0, floor),
+            Stop::new(0.18, floor),
+            Stop::new(0.35, self.theme.base.lerp_to_gamma(self.theme.blue, 0.45)),
+            Stop::new(0.5, self.theme.blue),
+            Stop::new(0.68, self.theme.mauve),
+            Stop::new(0.85, self.theme.peach),
+            Stop::new(1.0, self.theme.yellow),
         ])
         .unwrap()
     }
@@ -322,29 +348,11 @@ impl WaveSyncVisuals {
 
     pub fn spectrogram_gradient(&self) -> Gradient {
         if self.color_mode == ColorMode::Multicolor {
-            return Gradient::new(vec![
-                Stop::new(
-                    0.0,
-                    if self.translucent_background() {
-                        Color32::TRANSPARENT
-                    } else {
-                        self.theme.base
-                    },
-                ),
-                Stop::new(
-                    0.2,
-                    if self.translucent_background() {
-                        Color32::TRANSPARENT
-                    } else {
-                        self.theme.base
-                    },
-                ),
-                Stop::new(0.4, self.theme.base.lerp_to_gamma(self.theme.mauve, 0.6)),
-                Stop::new(0.65, self.theme.maroon),
-                Stop::new(0.85, self.theme.peach),
-                Stop::new(1.0, self.theme.yellow),
-            ])
-            .unwrap();
+            return self.level_gradient(if self.translucent_background() {
+                Color32::TRANSPARENT
+            } else {
+                self.theme.base
+            });
         }
         Gradient::new(vec![
             // The waterfall's lowest intensity used to be an opaque near-black pixel. Let the
@@ -922,7 +930,7 @@ fn media_card(
                 format_duration(media.position)
             } else {
                 format!(
-                    "{}  ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â·  {} / {}",
+                    "{}  ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â·  {} / {}",
                     media.artist,
                     format_duration(media.position),
                     format_duration(media.duration)
