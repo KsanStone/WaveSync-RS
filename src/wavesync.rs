@@ -117,6 +117,7 @@ pub enum ColorMode {
     Monochrome,
     Multicolor,
     Dynamic,
+    DynamicDual,
 }
 
 #[cfg(test)]
@@ -138,6 +139,7 @@ mod color_tests {
             ColorMode::Monochrome,
             ColorMode::Multicolor,
             ColorMode::Dynamic,
+            ColorMode::DynamicDual,
         ] {
             data.color_mode = mode;
             assert_eq!(
@@ -156,6 +158,7 @@ mod color_tests {
             theme: catppuccin_egui::FRAPPE,
             color_mode: ColorMode::Dynamic,
             dynamic_accent: accent,
+            dynamic_secondary: accent,
             window_background: WindowBackground::Solid,
             background_opacity: BackgroundOpacity::default(),
         };
@@ -179,12 +182,48 @@ mod color_tests {
     }
 
     #[test]
+    fn dynamic_dual_uses_both_cover_colors_and_keeps_the_whole_ramp_legible() {
+        for (_, theme) in THEMES {
+            let first = crate::ui::dynamic_accent::contrast_safe(
+                Color32::from_rgb(220, 30, 50),
+                theme.base,
+            );
+            let second = crate::ui::dynamic_accent::contrast_safe(
+                Color32::from_rgb(30, 50, 220),
+                theme.base,
+            );
+            let visuals = WaveSyncVisuals {
+                theme,
+                color_mode: ColorMode::DynamicDual,
+                dynamic_accent: first,
+                dynamic_secondary: second,
+                window_background: WindowBackground::Solid,
+                background_opacity: BackgroundOpacity::default(),
+            };
+            for gradient in [
+                visuals.spectrum_gradient(),
+                visuals.stereo_gradient(),
+                visuals.spectrogram_gradient(),
+            ] {
+                assert_eq!(gradient.get(0.0), first.to_normalized_gamma_f32());
+                assert_eq!(gradient.get(1.0), second.to_normalized_gamma_f32());
+                for color in gradient.pre_compute_lookup(256) {
+                    let [r, g, b, _] = color.map(|v| (v * 255.0).round() as u8);
+                    let pixel = Color32::from_rgb(r, g, b);
+                    assert!(crate::ui::dynamic_accent::contrast_ratio(pixel, theme.base) >= 3.0);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn both_color_modes_use_the_selected_theme() {
         for (_, theme) in THEMES {
             let mut visuals = WaveSyncVisuals {
                 theme,
                 color_mode: ColorMode::Monochrome,
                 dynamic_accent: theme.blue,
+                dynamic_secondary: theme.blue,
                 window_background: WindowBackground::Solid,
                 background_opacity: BackgroundOpacity::default(),
             };
@@ -245,6 +284,7 @@ impl ColorMode {
             Self::Monochrome => "Monochrome",
             Self::Multicolor => "Multicolor",
             Self::Dynamic => "Dynamic",
+            Self::DynamicDual => "Dynamic Dual",
         }
     }
 }
@@ -253,13 +293,14 @@ pub struct WaveSyncVisuals {
     theme: catppuccin_egui::Theme,
     color_mode: ColorMode,
     dynamic_accent: Color32,
+    dynamic_secondary: Color32,
     window_background: WindowBackground,
     background_opacity: BackgroundOpacity,
 }
 
 impl WaveSyncVisuals {
     fn monochrome_accent(&self) -> Color32 {
-        if self.color_mode == ColorMode::Dynamic {
+        if matches!(self.color_mode, ColorMode::Dynamic | ColorMode::DynamicDual) {
             self.dynamic_accent
         } else {
             self.theme.blue
@@ -312,12 +353,17 @@ impl WaveSyncVisuals {
     pub fn stereo_color(&self) -> Color32 {
         if self.color_mode == ColorMode::Multicolor {
             self.theme.pink
+        } else if self.color_mode == ColorMode::DynamicDual {
+            self.dynamic_secondary
         } else {
             self.monochrome_accent()
         }
     }
 
     pub fn spectrum_gradient(&self) -> Gradient {
+        if self.color_mode == ColorMode::DynamicDual {
+            return self.dual_gradient();
+        }
         if self.color_mode != ColorMode::Multicolor {
             return Gradient::new(vec![
                 Stop::new(0.0, self.color_start()),
@@ -326,6 +372,24 @@ impl WaveSyncVisuals {
             .unwrap();
         }
         self.level_gradient(self.theme.base)
+    }
+
+    fn dual_gradient(&self) -> Gradient {
+        // Contrast-correct the ramp as well as its endpoints. Opposite hues can
+        // otherwise blend into a muddy midpoint against the graph background.
+        Gradient::new(
+            (0..=16)
+                .map(|i| {
+                    let t = i as f32 / 16.0;
+                    let color = self.dynamic_accent.lerp_to_gamma(self.dynamic_secondary, t);
+                    Stop::new(
+                        t,
+                        crate::ui::dynamic_accent::contrast_safe(color, self.theme.base),
+                    )
+                })
+                .collect(),
+        )
+        .unwrap()
     }
 
     /// One intensity scale for spectrum sections and waterfall pixels. The
@@ -376,6 +440,8 @@ impl WaveSyncVisuals {
     pub fn color_end(&self) -> Color32 {
         if self.color_mode == ColorMode::Multicolor {
             self.theme.sapphire
+        } else if self.color_mode == ColorMode::DynamicDual {
+            self.dynamic_secondary
         } else {
             self.monochrome_accent()
         }
@@ -395,6 +461,9 @@ impl WaveSyncVisuals {
     }
 
     pub fn spectrogram_gradient(&self) -> Gradient {
+        if self.color_mode == ColorMode::DynamicDual {
+            return self.dual_gradient();
+        }
         if self.color_mode == ColorMode::Multicolor {
             return self.level_gradient(if self.translucent_background() {
                 Color32::TRANSPARENT
@@ -481,6 +550,7 @@ impl WaveSync {
                 theme: theme_from_name(&theme_name),
                 color_mode,
                 dynamic_accent: theme_from_name(&theme_name).blue,
+                dynamic_secondary: theme_from_name(&theme_name).blue,
                 window_background,
                 background_opacity,
             },
@@ -684,6 +754,7 @@ impl AppHandler for WaveSync {
             self.visuals.theme.base,
             delta_t,
         );
+        self.visuals.dynamic_secondary = self.dynamic_colors.secondary();
         // Keep the theme's opaque window, popup and input fills. Material opacity
         // applies only to the app backdrop; floating UI must remain readable.
 
@@ -827,7 +898,7 @@ impl AppHandler for WaveSync {
                         egui::ComboBox::from_id_salt("graph_color_mode")
                             .selected_text(self.visuals.color_mode.label())
                             .show_ui(ui, |ui| {
-                                for mode in [ColorMode::Monochrome, ColorMode::Multicolor, ColorMode::Dynamic] {
+                                for mode in [ColorMode::Monochrome, ColorMode::Multicolor, ColorMode::Dynamic, ColorMode::DynamicDual] {
                                     ui.selectable_value(&mut self.visuals.color_mode, mode, mode.label());
                                 }
                             });

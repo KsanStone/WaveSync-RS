@@ -6,6 +6,10 @@ use egui::Color32;
 pub(crate) struct DynamicAccent {
     revision: Option<u64>,
     extracted: Option<Color32>,
+    secondary: Option<Color32>,
+    secondary_current: Option<[f32; 3]>,
+    secondary_target: Option<(Color32, Color32, Color32)>,
+    secondary_display: Color32,
     current: Option<[f32; 3]>,
     target: Option<(Color32, Color32, Color32)>,
 }
@@ -21,32 +25,61 @@ impl DynamicAccent {
         let revision = artwork.map(|art| art.revision);
         if revision != self.revision {
             self.revision = revision;
-            self.extracted = artwork.and_then(extract);
+            let palette = artwork.and_then(extract_pair);
+            self.extracted = palette.map(|colors| colors[0]);
+            self.secondary = palette.map(|colors| colors[1]);
         }
-        let raw = self.extracted.unwrap_or(fallback);
-        let target = match self.target {
-            Some((previous, base, target)) if previous == raw && base == background => target,
-            _ => {
-                let target = contrast_safe(raw, background);
-                self.target = Some((raw, background, target));
-                target
-            }
-        };
-        let target = rgb(target);
-        let current = self
-            .current
-            .get_or_insert(rgb(contrast_safe(fallback, background)));
-        let alpha = 1.0 - (-dt.max(0.0) / 0.35).exp();
-        for (value, target) in current.iter_mut().zip(target) {
-            *value += (target - *value) * alpha;
-            if (*value - target).abs() < 0.25 / 255.0 {
-                *value = target;
-            }
-        }
-        // Interpolating two safe endpoints alone does not guarantee safe contrast
-        // at every intermediate hue. Check the actual displayed color as well.
-        contrast_safe(color(*current), background)
+        self.secondary_display = fade(
+            self.secondary.unwrap_or(fallback),
+            fallback,
+            background,
+            dt,
+            &mut self.secondary_current,
+            &mut self.secondary_target,
+        );
+        fade(
+            self.extracted.unwrap_or(fallback),
+            fallback,
+            background,
+            dt,
+            &mut self.current,
+            &mut self.target,
+        )
     }
+
+    pub fn secondary(&self) -> Color32 {
+        self.secondary_display
+    }
+}
+
+fn fade(
+    raw: Color32,
+    fallback: Color32,
+    background: Color32,
+    dt: f32,
+    current_state: &mut Option<[f32; 3]>,
+    cached_target: &mut Option<(Color32, Color32, Color32)>,
+) -> Color32 {
+    let target = match *cached_target {
+        Some((previous, base, target)) if previous == raw && base == background => target,
+        _ => {
+            let target = contrast_safe(raw, background);
+            *cached_target = Some((raw, background, target));
+            target
+        }
+    };
+    let target = rgb(target);
+    let current = current_state.get_or_insert(rgb(contrast_safe(fallback, background)));
+    let alpha = 1.0 - (-dt.max(0.0) / 0.35).exp();
+    for (value, target) in current.iter_mut().zip(target) {
+        *value += (target - *value) * alpha;
+        if (*value - target).abs() < 0.25 / 255.0 {
+            *value = target;
+        }
+    }
+    // Interpolating two safe endpoints alone does not guarantee safe contrast
+    // at every intermediate hue. Check the actual displayed color as well.
+    contrast_safe(color(*current), background)
 }
 
 fn rgb(color: Color32) -> [f32; 3] {
@@ -69,7 +102,14 @@ fn luminance(rgb: [f32; 3]) -> f32 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-fn contrast_safe(accent: Color32, background: Color32) -> Color32 {
+#[cfg(test)]
+pub(crate) fn contrast_ratio(a: Color32, b: Color32) -> f32 {
+    let a = luminance(rgb(a));
+    let b = luminance(rgb(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+pub(crate) fn contrast_safe(accent: Color32, background: Color32) -> Color32 {
     let base = luminance(rgb(background));
     let input = rgb(accent);
     // Consistent light/dark polarity avoids crossing the background during a fade.
@@ -90,7 +130,9 @@ fn contrast_safe(accent: Color32, background: Color32) -> Color32 {
     for _ in 0..16 {
         let t = (lo + hi) * 0.5;
         let candidate = input.map(|v| v + (end - v) * t);
-        if ratio(luminance(candidate)) >= 3.1 {
+        // Test the quantized value that is actually displayed, so applying
+        // contrast correction again does not keep nudging an endpoint.
+        if ratio(luminance(rgb(color(candidate)))) >= 3.1 {
             hi = t;
         } else {
             lo = t;
@@ -99,7 +141,7 @@ fn contrast_safe(accent: Color32, background: Color32) -> Color32 {
     color(input.map(|v| v + (end - v) * hi))
 }
 
-fn extract(artwork: &MediaArtwork) -> Option<Color32> {
+fn extract_pair(artwork: &MediaArtwork) -> Option<[Color32; 2]> {
     let pixels = artwork.width.checked_mul(artwork.height)?;
     if pixels == 0 || artwork.rgba.len() != pixels.checked_mul(4)? {
         return None;
@@ -135,9 +177,46 @@ fn extract(artwork: &MediaArtwork) -> Option<Color32> {
         }
         bucket[3] += weight;
     }
-    let best = buckets.iter().max_by(|a, b| a[3].total_cmp(&b[3]))?;
-    let best = if best[3] > 0.0 { best } else { &neutral };
-    (best[3] > 0.0).then(|| color([best[0] / best[3], best[1] / best[3], best[2] / best[3]]))
+    let primary = buckets
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1[3].total_cmp(&b.1[3]))?
+        .0;
+    let best = if buckets[primary][3] > 0.0 {
+        &buckets[primary]
+    } else {
+        &neutral
+    };
+    if best[3] == 0.0 {
+        return None;
+    }
+    let representative = |bucket: &[f32; 4]| {
+        color([
+            bucket[0] / bucket[3],
+            bucket[1] / bucket[3],
+            bucket[2] / bucket[3],
+        ])
+    };
+    let first = representative(best);
+    // Exclude neighboring hues (including the red wrap-around), so two shades
+    // of the same dominant hue do not crowd out the real secondary color.
+    let second = buckets
+        .iter()
+        .enumerate()
+        .filter(|(index, bucket)| {
+            let distance = index.abs_diff(primary);
+            distance.min(24 - distance) >= 2 && bucket[3] >= best[3] * 0.1
+        })
+        .max_by(|a, b| a.1[3].total_cmp(&b.1[3]));
+    Some([
+        first,
+        second.map_or(first, |(_, bucket)| representative(bucket)),
+    ])
+}
+
+#[cfg(test)]
+fn extract(artwork: &MediaArtwork) -> Option<Color32> {
+    extract_pair(artwork).map(|colors| colors[0])
 }
 
 #[cfg(test)]
@@ -156,6 +235,52 @@ mod tests {
         let a = luminance(rgb(a));
         let b = luminance(rgb(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn chooses_two_distinct_leading_hues_and_handles_single_color_covers() {
+        let cover = art(
+            1,
+            &[
+                [220, 15, 20, 255],
+                [220, 15, 20, 255],
+                [220, 20, 15, 255],
+                [220, 20, 15, 255],
+                [20, 30, 220, 255],
+                [20, 30, 220, 255],
+                [0, 255, 0, 0],
+            ],
+        );
+        let [first, second] = extract_pair(&cover).unwrap();
+        assert!(first.r() > first.b() * 2);
+        assert!(second.b() > second.r() * 2);
+        let [a, b] = extract_pair(&art(2, &[[200, 30, 20, 255]])).unwrap();
+        assert_eq!(a, b);
+        let [a, b] = extract_pair(&art(3, &[[120, 120, 120, 255]])).unwrap();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn secondary_endpoint_fades_and_falls_back_with_the_primary() {
+        let mut state = DynamicAccent::default();
+        let first = art(
+            1,
+            &[[200, 30, 20, 255], [200, 30, 20, 255], [20, 40, 220, 255]],
+        );
+        state.update(Some(&first), Color32::WHITE, Color32::BLACK, 5.0);
+        let before = state.secondary();
+        let next = art(
+            2,
+            &[[200, 30, 20, 255], [200, 30, 20, 255], [20, 220, 40, 255]],
+        );
+        state.update(Some(&next), Color32::WHITE, Color32::BLACK, 1.0 / 60.0);
+        for (a, b) in rgb(before).into_iter().zip(rgb(state.secondary())) {
+            assert!((a - b).abs() < 0.1);
+        }
+        state.update(Some(&next), Color32::WHITE, Color32::BLACK, 5.0);
+        assert_ne!(before, state.secondary());
+        let primary = state.update(None, Color32::WHITE, Color32::BLACK, 5.0);
+        assert_eq!(primary, state.secondary());
     }
     #[test]
     fn selects_dominant_hue_ignores_transparency_and_caches_revision() {
