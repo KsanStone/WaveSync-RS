@@ -321,7 +321,8 @@ impl GradientTexture {
         true
     }
 
-    pub fn shader_source(source: &str) -> String {
+    #[cfg(test)]
+    pub(crate) fn shader_source(source: &str) -> String {
         format!("{}\n{source}", include_str!("../../shader/gradient.wgsl"))
     }
 
@@ -338,9 +339,12 @@ impl GradientTexture {
         device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(label),
             source: wgpu::ShaderSource::Wgsl(
-                Self::shader_source(source)
-                    .replace("@group(1)", &format!("@group({group})"))
-                    .into(),
+                format!(
+                    "{}\n{source}",
+                    include_str!("../../shader/gradient.wgsl")
+                        .replace("@group(1)", &format!("@group({group})"))
+                )
+                .into(),
             ),
         })
     }

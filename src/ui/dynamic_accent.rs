@@ -7,9 +7,13 @@ pub(crate) struct DynamicAccent {
     revision: Option<u64>,
     extracted: Option<Color32>,
     secondary: Option<Color32>,
-    secondary_current: Option<[f32; 3]>,
-    secondary_target: Option<(Color32, Color32, Color32)>,
     secondary_display: Color32,
+    primary_fade: AccentFade,
+    secondary_fade: AccentFade,
+}
+
+#[derive(Default)]
+struct AccentFade {
     current: Option<[f32; 3]>,
     target: Option<(Color32, Color32, Color32)>,
 }
@@ -29,22 +33,14 @@ impl DynamicAccent {
             self.extracted = palette.map(|colors| colors[0]);
             self.secondary = palette.map(|colors| colors[1]);
         }
-        self.secondary_display = fade(
+        self.secondary_display = self.secondary_fade.update(
             self.secondary.unwrap_or(fallback),
             fallback,
             background,
             dt,
-            &mut self.secondary_current,
-            &mut self.secondary_target,
         );
-        fade(
-            self.extracted.unwrap_or(fallback),
-            fallback,
-            background,
-            dt,
-            &mut self.current,
-            &mut self.target,
-        )
+        self.primary_fade
+            .update(self.extracted.unwrap_or(fallback), fallback, background, dt)
     }
 
     pub fn secondary(&self) -> Color32 {
@@ -52,34 +48,44 @@ impl DynamicAccent {
     }
 }
 
-fn fade(
-    raw: Color32,
-    fallback: Color32,
-    background: Color32,
-    dt: f32,
-    current_state: &mut Option<[f32; 3]>,
-    cached_target: &mut Option<(Color32, Color32, Color32)>,
-) -> Color32 {
-    let target = match *cached_target {
-        Some((previous, base, target)) if previous == raw && base == background => target,
-        _ => {
-            let target = contrast_safe(raw, background);
-            *cached_target = Some((raw, background, target));
-            target
+impl AccentFade {
+    fn update(&mut self, raw: Color32, fallback: Color32, background: Color32, dt: f32) -> Color32 {
+        let target = match self.target {
+            Some((previous, base, target)) if previous == raw && base == background => target,
+            _ => {
+                let target = artwork_accent(raw, background);
+                self.target = Some((raw, background, target));
+                target
+            }
+        };
+        let target = rgb(target);
+        let current = self
+            .current
+            .get_or_insert_with(|| rgb(artwork_accent(fallback, background)));
+        let alpha = 1.0 - (-dt.max(0.0) / 0.35).exp();
+        for (value, target) in current.iter_mut().zip(target) {
+            *value += (target - *value) * alpha;
+            if (*value - target).abs() < 0.25 / 255.0 {
+                *value = target;
+            }
         }
-    };
-    let target = rgb(target);
-    let current = current_state.get_or_insert(rgb(contrast_safe(fallback, background)));
-    let alpha = 1.0 - (-dt.max(0.0) / 0.35).exp();
-    for (value, target) in current.iter_mut().zip(target) {
-        *value += (target - *value) * alpha;
-        if (*value - target).abs() < 0.25 / 255.0 {
-            *value = target;
-        }
+        // Interpolating two safe endpoints alone does not guarantee safe contrast
+        // at every intermediate hue. Check the actual displayed color as well.
+        contrast_safe(color(*current), background)
     }
-    // Interpolating two safe endpoints alone does not guarantee safe contrast
-    // at every intermediate hue. Check the actual displayed color as well.
-    contrast_safe(color(*current), background)
+}
+
+// Keep artwork hues recognizable without neon saturation or near-white accents.
+fn artwork_accent(raw: Color32, background: Color32) -> Color32 {
+    let mut hsv = egui::ecolor::Hsva::from(raw);
+    hsv.s = if hsv.s < 0.12 {
+        hsv.s
+    } else {
+        hsv.s.clamp(0.28, 0.72)
+    };
+    hsv.v = hsv.v.clamp(0.62, 0.88);
+    hsv.a = 1.0;
+    contrast_safe(Color32::from(hsv), background)
 }
 
 fn rgb(color: Color32) -> [f32; 3] {
@@ -231,10 +237,27 @@ mod tests {
             rgba: Arc::from(pixels.as_flattened()),
         }
     }
-    fn ratio(a: Color32, b: Color32) -> f32 {
-        let a = luminance(rgb(a));
-        let b = luminance(rgb(b));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    #[test]
+    fn artwork_accents_are_bounded_and_keep_the_cover_hue() {
+        let background = Color32::from_rgb(30, 30, 40);
+        for raw in [
+            Color32::RED,
+            Color32::GREEN,
+            Color32::BLUE,
+            Color32::YELLOW,
+            Color32::WHITE,
+            Color32::BLACK,
+        ] {
+            let accent = artwork_accent(raw, background);
+            let hsv = egui::ecolor::Hsva::from(accent);
+            assert!(hsv.s <= 0.73);
+            assert!(hsv.v <= 0.96);
+            assert!(contrast_ratio(accent, background) >= 3.0);
+            if egui::ecolor::Hsva::from(raw).s > 0.5 {
+                let distance = (hsv.h - egui::ecolor::Hsva::from(raw).h).abs();
+                assert!(distance.min(1.0 - distance) < 0.02);
+            }
+        }
     }
 
     #[test]
@@ -346,17 +369,17 @@ mod tests {
             let mut previous = state.update(Some(&red), Color32::BLUE, background, 5.0);
             for _ in 0..240 {
                 let next = state.update(Some(&green), Color32::BLUE, background, 1.0 / 60.0);
-                assert!(ratio(next, background) >= 3.0);
+                assert!(contrast_ratio(next, background) >= 3.0);
                 for (a, b) in rgb(previous).into_iter().zip(rgb(next)) {
                     assert!((a - b).abs() < 0.1);
                 }
                 previous = next;
             }
             let fallback = state.update(None, Color32::BLUE, background, 5.0);
-            assert_eq!(fallback, contrast_safe(Color32::BLUE, background));
+            assert_eq!(fallback, artwork_accent(Color32::BLUE, background));
             assert_eq!(extract(&art(3, &[[0, 0, 0, 0]])), None);
-            assert!(ratio(contrast_safe(Color32::BLACK, background), background) >= 3.0);
-            assert!(ratio(contrast_safe(Color32::WHITE, background), background) >= 3.0);
+            assert!(contrast_ratio(contrast_safe(Color32::BLACK, background), background) >= 3.0);
+            assert!(contrast_ratio(contrast_safe(Color32::WHITE, background), background) >= 3.0);
         }
     }
 }

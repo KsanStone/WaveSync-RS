@@ -159,6 +159,7 @@ mod color_tests {
             color_mode: ColorMode::Dynamic,
             dynamic_accent: accent,
             dynamic_secondary: accent,
+            dual_ramp_cache: Default::default(),
             window_background: WindowBackground::Solid,
             background_opacity: BackgroundOpacity::default(),
         };
@@ -176,8 +177,10 @@ mod color_tests {
             visuals.stereo_gradient(),
             visuals.spectrogram_gradient(),
         ] {
-            assert_eq!(gradient.stops.len(), 2);
-            assert_eq!(gradient.get(1.0), accent.to_normalized_gamma_f32());
+            let end = gradient.get(1.0);
+            for (actual, expected) in end[..3].iter().zip(accent.to_normalized_gamma_f32()) {
+                assert!((*actual / end[3] - expected).abs() < 1e-5);
+            }
         }
     }
 
@@ -197,22 +200,32 @@ mod color_tests {
                 color_mode: ColorMode::DynamicDual,
                 dynamic_accent: first,
                 dynamic_secondary: second,
+                dual_ramp_cache: Default::default(),
                 window_background: WindowBackground::Solid,
                 background_opacity: BackgroundOpacity::default(),
             };
-            for gradient in [
-                visuals.spectrum_gradient(),
-                visuals.stereo_gradient(),
-                visuals.spectrogram_gradient(),
-            ] {
-                assert_eq!(gradient.get(0.0), first.to_normalized_gamma_f32());
-                assert_eq!(gradient.get(1.0), second.to_normalized_gamma_f32());
-                for color in gradient.pre_compute_lookup(256) {
-                    let [r, g, b, _] = color.map(|v| (v * 255.0).round() as u8);
-                    let pixel = Color32::from_rgb(r, g, b);
-                    assert!(crate::ui::dynamic_accent::contrast_ratio(pixel, theme.base) >= 3.0);
-                }
+            let core = visuals.dual_gradient();
+            assert_eq!(core.get(0.0), first.to_normalized_gamma_f32());
+            assert_eq!(core.get(1.0), second.to_normalized_gamma_f32());
+            for color in core.pre_compute_lookup(256) {
+                let [r, g, b, _] = color.map(|v| (v * 255.0).round() as u8);
+                assert!(
+                    crate::ui::dynamic_accent::contrast_ratio(
+                        Color32::from_rgb(r, g, b),
+                        theme.base
+                    ) >= 3.0
+                );
             }
+            let fill = visuals.spectrum_gradient();
+            assert!((fill.get(0.0)[3] - 0.10).abs() < 1e-5);
+            assert!((fill.get(1.0)[3] - 0.65).abs() < 1e-5);
+            assert_eq!(fill, visuals.stereo_gradient());
+            let waterfall = visuals.spectrogram_gradient();
+            assert_eq!(waterfall.get(0.0), [0.0; 4]);
+            assert_eq!(waterfall.get(0.18), [0.0; 4]);
+            assert_eq!(waterfall.get(1.0), second.to_normalized_gamma_f32());
+            let lookup = waterfall.pre_compute_lookup(256);
+            assert!(lookup.windows(2).all(|w| w[0][3] <= w[1][3]));
         }
     }
 
@@ -224,6 +237,7 @@ mod color_tests {
                 color_mode: ColorMode::Monochrome,
                 dynamic_accent: theme.blue,
                 dynamic_secondary: theme.blue,
+                dual_ramp_cache: Default::default(),
                 window_background: WindowBackground::Solid,
                 background_opacity: BackgroundOpacity::default(),
             };
@@ -294,6 +308,7 @@ pub struct WaveSyncVisuals {
     color_mode: ColorMode,
     dynamic_accent: Color32,
     dynamic_secondary: Color32,
+    dual_ramp_cache: std::cell::RefCell<Option<([Color32; 3], Gradient)>>,
     window_background: WindowBackground,
     background_opacity: BackgroundOpacity,
 }
@@ -361,8 +376,15 @@ impl WaveSyncVisuals {
     }
 
     pub fn spectrum_gradient(&self) -> Gradient {
-        if self.color_mode == ColorMode::DynamicDual {
-            return self.dual_gradient();
+        if matches!(self.color_mode, ColorMode::Dynamic | ColorMode::DynamicDual) {
+            let mut gradient = self.artwork_ramp();
+            for stop in &mut gradient.stops {
+                let opacity = 0.10 + 0.55 * stop.offset;
+                for channel in &mut stop.color {
+                    *channel *= opacity;
+                }
+            }
+            return gradient;
         }
         if self.color_mode != ColorMode::Multicolor {
             return Gradient::new(vec![
@@ -374,10 +396,29 @@ impl WaveSyncVisuals {
         self.level_gradient(self.theme.base)
     }
 
+    fn artwork_ramp(&self) -> Gradient {
+        if self.color_mode == ColorMode::DynamicDual {
+            self.dual_gradient()
+        } else {
+            Gradient::new(vec![
+                Stop::new(0.0, self.dynamic_accent),
+                Stop::new(1.0, self.dynamic_accent),
+            ])
+            .unwrap()
+        }
+    }
+
     fn dual_gradient(&self) -> Gradient {
         // Contrast-correct the ramp as well as its endpoints. Opposite hues can
         // otherwise blend into a muddy midpoint against the graph background.
-        Gradient::new(
+        let key = [self.dynamic_accent, self.dynamic_secondary, self.theme.base];
+        let mut cache = self.dual_ramp_cache.borrow_mut();
+        if let Some((previous, gradient)) = cache.as_ref()
+            && *previous == key
+        {
+            return gradient.clone();
+        }
+        let gradient = Gradient::new(
             (0..=16)
                 .map(|i| {
                     let t = i as f32 / 16.0;
@@ -389,7 +430,9 @@ impl WaveSyncVisuals {
                 })
                 .collect(),
         )
-        .unwrap()
+        .unwrap();
+        *cache = Some((key, gradient.clone()));
+        gradient
     }
 
     /// One intensity scale for spectrum sections and waterfall pixels. The
@@ -461,8 +504,21 @@ impl WaveSyncVisuals {
     }
 
     pub fn spectrogram_gradient(&self) -> Gradient {
-        if self.color_mode == ColorMode::DynamicDual {
-            return self.dual_gradient();
+        if matches!(self.color_mode, ColorMode::Dynamic | ColorMode::DynamicDual) {
+            let mut stops = vec![
+                Stop::new(0.0, Color32::TRANSPARENT),
+                Stop::new(0.18, Color32::TRANSPARENT),
+            ];
+            for mut stop in self.artwork_ramp().stops {
+                let t = stop.offset;
+                stop.offset = 0.3 + 0.7 * t;
+                let opacity = 0.16 + 0.84 * t;
+                for channel in &mut stop.color {
+                    *channel *= opacity;
+                }
+                stops.push(stop);
+            }
+            return Gradient::new(stops).unwrap();
         }
         if self.color_mode == ColorMode::Multicolor {
             return self.level_gradient(if self.translucent_background() {
@@ -551,6 +607,7 @@ impl WaveSync {
                 color_mode,
                 dynamic_accent: theme_from_name(&theme_name).blue,
                 dynamic_secondary: theme_from_name(&theme_name).blue,
+                dual_ramp_cache: Default::default(),
                 window_background,
                 background_opacity,
             },
@@ -748,13 +805,20 @@ impl AppHandler for WaveSync {
             self.visuals.background_opacity = data.background_opacity;
         }
         let media = self.media_provider.current_media();
-        self.visuals.dynamic_accent = self.dynamic_colors.update(
-            media.as_ref().and_then(|media| media.artwork.as_ref()),
-            self.visuals.theme.blue,
-            self.visuals.theme.base,
-            delta_t,
-        );
-        self.visuals.dynamic_secondary = self.dynamic_colors.secondary();
+        if matches!(
+            self.visuals.color_mode,
+            ColorMode::Dynamic | ColorMode::DynamicDual
+        ) {
+            profiling::scope!("ui.artwork_colors");
+            self.visuals.dynamic_accent = self.dynamic_colors.update(
+                media.as_ref().and_then(|media| media.artwork.as_ref()),
+                self.visuals.theme.blue,
+                self.visuals.theme.base,
+                delta_t,
+            );
+            self.visuals.dynamic_secondary = self.dynamic_colors.secondary();
+        }
+
         // Keep the theme's opaque window, popup and input fills. Material opacity
         // applies only to the app backdrop; floating UI must remain readable.
 

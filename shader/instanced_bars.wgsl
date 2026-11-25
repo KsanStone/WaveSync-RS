@@ -25,5 +25,6 @@ fn vs_main(input: VertexInput) -> VertexOutput {
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let factor = (input.height + 1) * 0.5;
-    return sample_gradient(factor);
+    let color = sample_gradient(factor);
+    return vec4(color.rgb / max(color.a, 0.0001), color.a);
 }
