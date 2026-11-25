@@ -107,8 +107,7 @@ impl ColumnCache {
 pub(super) struct SampleScroll {
     cursor: Option<f64>,
     previous_written: u64,
-    since_publication: f64,
-    publication_interval: f64,
+    reserve_seconds: f64,
 }
 impl SampleScroll {
     pub fn position(&self) -> Option<f64> {
@@ -127,33 +126,37 @@ impl SampleScroll {
         let newest = written as f64;
         let max_lag = guards.saturating_sub(2) as f64 * chunk as f64;
         let batch_seconds = batch as f64 / sample_rate.max(1) as f64;
-        if self.cursor.is_none() || written < self.previous_written || dt > 0.25 {
-            // Window moves and source resets are not audio jitter measurements.
-            self.since_publication = 0.0;
-            self.publication_interval = 0.0;
-        } else {
-            self.since_publication += dt.max(0.0);
-            // Fast attack, slow release: cover recent publication gaps without
-            // changing the delay every time a normal capture block arrives.
-            self.publication_interval = (self.publication_interval - dt.max(0.0) * 0.005)
-                .max(self.since_publication.min(0.080));
-            if written != self.previous_written {
-                self.since_publication = 0.0;
+        let rate = sample_rate.max(1) as f64;
+        let source_reset = written < self.previous_written;
+        let reset = source_reset || dt > 0.25;
+        let previous_reserve = self.reserve_seconds;
+        let published = written.saturating_sub(self.previous_written);
+        let previous_cursor = self.cursor;
+        if source_reset {
+            self.reserve_seconds = 0.0;
+        }
+        let initial_reserve = (0.020 + batch_seconds).max(2.0 * batch_seconds);
+        if self.reserve_seconds == 0.0 {
+            self.reserve_seconds = initial_reserve.min(0.080);
+        }
+        if let Some(cursor) = self.cursor
+            && !reset
+            && written == self.previous_written
+        {
+            let ahead = (newest - cursor) / rate - dt.max(0.0);
+            // Only add reserve when publication stalls and the cursor is close
+            // to the newest sample. Keep the learned reserve during playback.
+            if ahead < 0.008 {
+                self.reserve_seconds = (self.reserve_seconds + 0.010).min(0.080);
             }
         }
-        let reserve = (self.publication_interval + batch_seconds)
-            .max(0.020 + batch_seconds)
-            .max(2.0 * batch_seconds)
-            .min(0.080);
         let delay = (2.0 * chunk as f64)
-            .max(reserve * sample_rate as f64)
+            .max(self.reserve_seconds * rate)
             .min(max_lag * 0.75);
         let target = newest - delay;
         let cursor = self.cursor.get_or_insert(target);
-        if written < self.previous_written
-            || dt > 0.25
-            || (newest - *cursor).abs() > max_lag + batch as f64
-        {
+        let realigned = reset || (newest - *cursor).abs() > max_lag + batch as f64;
+        if realigned {
             profiling::scope!("extended_waveform.scroll_reset");
             *cursor = target;
         } else {
@@ -164,9 +167,31 @@ impl SampleScroll {
             let correction = (target - predicted) * (1.0 - (-dt.max(0.0) * 2.0).exp());
             *cursor = predicted + correction.clamp(-limit, limit);
         }
-        if *cursor < newest - max_lag || *cursor > newest {
+        let clamped = *cursor < newest - max_lag || *cursor > newest;
+        if clamped {
             profiling::scope!("extended_waveform.scroll_clamp");
             *cursor = cursor.clamp(newest - max_lag, newest);
+        }
+        if (realigned || clamped || self.reserve_seconds != previous_reserve)
+            && log::log_enabled!(target: "waveform_scroll", log::Level::Debug)
+        {
+            let reason = if source_reset {
+                "sample counter reset"
+            } else if reset {
+                "long frame"
+            } else if realigned {
+                "cursor outside history"
+            } else if clamped {
+                "cursor clamp"
+            } else {
+                "reserve change"
+            };
+            let lag_before = previous_cursor.map_or(0.0, |position| (newest - position) / rate);
+            let lag_after = (newest - *cursor) / rate;
+            log::debug!(target: "waveform_scroll",
+                "event={reason}, clamped={clamped}, written={written}, published={published} samples, batch={batch} samples, frame={:.2} ms, reserve={:.2}->{:.2} ms, effective_delay={:.2} ms, lag={:.2}->{:.2} ms",
+                dt * 1000.0, previous_reserve * 1000.0, self.reserve_seconds * 1000.0,
+                delay / rate * 1000.0, lag_before * 1000.0, lag_after * 1000.0);
         }
         self.previous_written = written;
         ((written % chunk as u64) as f64 / chunk as f64 + (*cursor - newest) / chunk as f64) as f32
@@ -249,15 +274,23 @@ mod tests {
         assert_eq!(verify(&mut cache, &mut gpu, &buffer, 0), 7);
     }
     #[test]
-    fn adaptive_reserve_tracks_publication_gaps_but_ignores_window_drag() {
+    fn reserve_settles_after_a_stall_and_survives_a_window_drag() {
         let mut scroll = SampleScroll::default();
-        scroll.offset(0, 47, 192000, 1920, 0.0, 655);
-        for _ in 0..8 {
-            scroll.offset(0, 47, 192000, 1920, 0.005, 655);
+        let mut written = 0;
+        scroll.offset(written, 47, 192000, 1920, 0.0, 655);
+        let initial = scroll.reserve_seconds;
+        for _ in 0..5 {
+            scroll.offset(written, 47, 192000, 1920, 0.005, 655);
         }
-        assert!((scroll.publication_interval - 0.040).abs() < 1e-9);
-        scroll.offset(153600, 47, 192000, 1920, 0.8, 655);
-        assert_eq!(scroll.publication_interval, 0.0);
+        let learned = scroll.reserve_seconds;
+        assert!(learned > initial);
+        for _ in 0..1200 {
+            written += 1920;
+            scroll.offset(written, 47, 192000, 1920, 0.010, 655);
+        }
+        assert_eq!(scroll.reserve_seconds, learned);
+        scroll.offset(written + 153600, 47, 192000, 1920, 0.8, 655);
+        assert_eq!(scroll.reserve_seconds, learned);
     }
 
     #[test]

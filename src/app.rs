@@ -178,10 +178,19 @@ impl Default for FrameSettings {
     }
 }
 impl FrameSettings {
-    fn interval(self) -> Option<Duration> {
-        self.fps_limit_enabled
+    fn interval(self, refresh_millihertz: Option<u32>) -> Option<Duration> {
+        let manual = self
+            .fps_limit_enabled
             .unwrap_or(self.fps_target > 0)
-            .then(|| Duration::from_secs_f64(1.0 / self.fps_target.clamp(10, 1000) as f64))
+            .then(|| self.fps_target.clamp(10, 1000) as f64);
+        let monitor = refresh_millihertz
+            .filter(|&rate| self.vsync && rate > 0)
+            .map(|rate| f64::from(rate) / 1000.0);
+        match (manual, monitor) {
+            (Some(manual), Some(monitor)) => Some(manual.min(monitor)),
+            (manual, monitor) => manual.or(monitor),
+        }
+        .map(|fps| Duration::from_secs_f64(1.0 / fps))
     }
     fn present_mode(self) -> wgpu::PresentMode {
         if self.vsync {
@@ -190,6 +199,13 @@ impl FrameSettings {
             wgpu::PresentMode::AutoNoVsync
         }
     }
+}
+
+fn next_frame_deadline(deadline: Instant, started: Instant, interval: Duration) -> Instant {
+    let lateness = started.saturating_duration_since(deadline);
+    // Preserve the schedule's phase and skip any slots missed during a stall.
+    let phase = lateness.as_nanos() % interval.as_nanos();
+    started + interval - Duration::from_nanos(phase as u64)
 }
 
 pub struct AppState {
@@ -339,6 +355,34 @@ fn window_rect_is_visible(
     })
 }
 
+#[derive(Default)]
+struct FrameTrace {
+    previous: Option<Instant>,
+    window_start: Option<Instant>,
+    frames: u32,
+    maxima: [f64; 5],
+    slowest: [f64; 5],
+}
+
+impl FrameTrace {
+    fn record(&mut self, start: Instant, stages: [f64; 4]) -> bool {
+        let Some(previous) = self.previous.replace(start) else {
+            return false;
+        };
+        let interval = start.duration_since(previous).as_secs_f64() * 1000.0;
+        let [acquire, prepare, submit, present] = stages;
+        let frame = [interval, acquire, prepare, submit, present];
+        if interval > self.slowest[0] {
+            self.slowest = frame;
+        }
+        for (max, value) in self.maxima.iter_mut().zip(frame) {
+            *max = max.max(value);
+        }
+        self.frames += 1;
+        start.duration_since(*self.window_start.get_or_insert(previous)) >= Duration::from_secs(1)
+    }
+}
+
 pub struct App {
     instance: wgpu::Instance,
     state: Option<AppState>,
@@ -348,8 +392,10 @@ pub struct App {
     handler: Box<dyn AppHandler>,
     name: &'static str,
     last_save: Instant,
+    frame_trace: FrameTrace,
     window_background: WindowBackground,
     next_frame: Instant,
+    frame_interval: Option<Duration>,
 }
 
 pub trait AppHandler {
@@ -389,8 +435,10 @@ impl App {
             icon_data: icon,
             persistence,
             last_save: Instant::now(),
+            frame_trace: FrameTrace::default(),
             window_background: WindowBackground::Solid,
             next_frame: Instant::now(),
+            frame_interval: None,
         }
     }
 
@@ -471,10 +519,14 @@ impl App {
                 * state.scale_factor,
         };
 
+        let trace_start =
+            log::log_enabled!(target: "frame_timing", log::Level::Debug).then(Instant::now);
         let surface_texture = {
             profiling::scope!("wait.acquire_surface");
             state.surface.get_current_texture()
         };
+
+        let acquire_ms = trace_start.map(|start| start.elapsed().as_secs_f64() * 1000.0);
 
         match surface_texture {
             Err(SurfaceError::Outdated) => {
@@ -570,14 +622,44 @@ impl App {
         // Submission/presentation may block on driver pacing or vsync. Measure
         // frame preparation separately so those waits do not inflate CPU work.
         let cpu_ms = cpu_start.elapsed().as_secs_f64() * 1000.0;
+        let submit_start = trace_start.map(|_| Instant::now());
         {
             profiling::scope!("wgpu.submit");
             state.queue.submit(Some(command_buffer));
         }
+        let submit_ms = submit_start.map(|start| start.elapsed().as_secs_f64() * 1000.0);
         state.performance.submitted(measured, cpu_ms);
+        let present_start = trace_start.map(|_| Instant::now());
         {
             profiling::scope!("wait.present");
             surface_texture.present();
+        }
+
+        if let (Some(start), Some(acquire), Some(submit), Some(present_start)) =
+            (trace_start, acquire_ms, submit_ms, present_start)
+        {
+            let present = present_start.elapsed().as_secs_f64() * 1000.0;
+            if self
+                .frame_trace
+                .record(start, [acquire, cpu_ms, submit, present])
+            {
+                let monitor = window.current_monitor();
+                let name = monitor.as_ref().and_then(|monitor| monitor.name());
+                let position = monitor.as_ref().map(|monitor| monitor.position());
+                let hz = monitor
+                    .as_ref()
+                    .and_then(|monitor| monitor.refresh_rate_millihertz())
+                    .map(|millihertz| millihertz as f64 / 1000.0);
+                log::debug!(target: "frame_timing",
+                    "monitor={name:?} position={position:?} hz={hz:?} size={}x{} mode={:?} frames={} ms [interval, acquire, prepare, submit, present]: max={:.2?}, longest_interval={:.2?}",
+                    size.width, size.height, state.surface_config.present_mode, self.frame_trace.frames,
+                    self.frame_trace.maxima, self.frame_trace.slowest);
+                self.frame_trace = FrameTrace {
+                    previous: Some(start),
+                    window_start: Some(start),
+                    ..FrameTrace::default()
+                };
+            }
         }
 
         // We could have a thread that saves every 30 seconds,
@@ -725,11 +807,24 @@ impl ApplicationHandler for App {
                     }
                 }
                 self.handle_redraw();
-                self.next_frame = self
-                    .handler
-                    .frame_settings()
-                    .interval()
-                    .map_or(frame_start, |interval| frame_start + interval);
+                let settings = self.handler.frame_settings();
+                let refresh = if settings.vsync {
+                    self.window
+                        .as_ref()
+                        .and_then(|window| window.current_monitor())
+                        .and_then(|monitor| monitor.refresh_rate_millihertz())
+                } else {
+                    None
+                };
+                let interval = settings.interval(refresh);
+                self.next_frame = match interval {
+                    Some(period) if interval == self.frame_interval => {
+                        next_frame_deadline(self.next_frame, frame_start, period)
+                    }
+                    Some(period) => frame_start + period,
+                    None => frame_start,
+                };
+                self.frame_interval = interval;
             }
             WindowEvent::ScaleFactorChanged { .. } => {
                 self.next_frame = Instant::now();
@@ -760,9 +855,9 @@ mod tests {
     use super::{WindowRect, window_rect_is_visible};
 
     #[test]
-    fn frame_settings_default_to_vsync_without_a_cap() {
+    fn frame_settings_default_to_vsync_without_a_manual_cap() {
         let settings = super::FrameSettings::default();
-        assert!(settings.interval().is_none());
+        assert!(settings.interval(None).is_none());
         assert_eq!(
             settings.present_mode(),
             egui_wgpu::wgpu::PresentMode::AutoVsync
@@ -770,7 +865,7 @@ mod tests {
         let restored: super::FrameSettings = ron::from_str("(fps_target:0)").unwrap();
         assert!(restored.vsync);
         assert_eq!(restored.fps_target, 0);
-        assert!(restored.interval().is_none());
+        assert!(restored.interval(None).is_none());
     }
 
     #[test]
@@ -781,14 +876,14 @@ mod tests {
             fps_limit_enabled: Some(true),
         };
         assert_eq!(
-            settings.interval(),
+            settings.interval(None),
             Some(std::time::Duration::from_millis(100))
         );
         settings.fps_limit_enabled = Some(false);
-        assert!(settings.interval().is_none());
+        assert!(settings.interval(None).is_none());
         let restored: super::FrameSettings = ron::from_str("(fps_target:100)").unwrap();
         assert_eq!(
-            restored.interval(),
+            restored.interval(None),
             Some(std::time::Duration::from_millis(10))
         );
     }
@@ -801,12 +896,42 @@ mod tests {
             fps_limit_enabled: Some(true),
         };
         assert_eq!(
-            settings.interval(),
+            settings.interval(None),
             Some(std::time::Duration::from_millis(10))
         );
         assert_eq!(
             settings.present_mode(),
             egui_wgpu::wgpu::PresentMode::AutoNoVsync
+        );
+    }
+
+    #[test]
+    fn vsync_cap_follows_current_monitor_and_respects_lower_manual_cap() {
+        let mut settings = super::FrameSettings::default();
+        for hz in [120, 144, 165] {
+            assert_eq!(
+                settings.interval(Some(hz * 1000)),
+                Some(super::Duration::from_secs_f64(1.0 / f64::from(hz)))
+            );
+        }
+        settings.fps_limit_enabled = Some(true);
+        assert_eq!(settings.interval(Some(120_000)), settings.interval(None));
+        settings.vsync = false;
+        settings.fps_limit_enabled = Some(false);
+        assert_eq!(settings.interval(Some(120_000)), None);
+    }
+
+    #[test]
+    fn late_frames_keep_the_deadline_phase_and_skip_missed_slots() {
+        let deadline = super::Instant::now();
+        let ms = super::Duration::from_millis;
+        assert_eq!(
+            super::next_frame_deadline(deadline, deadline + ms(2), ms(6)),
+            deadline + ms(6)
+        );
+        assert_eq!(
+            super::next_frame_deadline(deadline, deadline + ms(20), ms(6)),
+            deadline + ms(24)
         );
     }
 
