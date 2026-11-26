@@ -174,8 +174,8 @@ impl CallbackTrait for ExtendedWaveformVisualizerCallback {
             });
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("extended waveform layout"),
-                bind_group_layouts: &[&layout],
-                push_constant_ranges: &[],
+                bind_group_layouts: &[Some(&layout)],
+                immediate_size: 0,
             });
             let pipeline = create_pipeline(
                 device,
@@ -431,9 +431,9 @@ mod gpu_tests {
     #[ignore = "requires a GL adapter; run explicitly with --ignored"]
     fn fixed_gpu_ring_wraps_and_partial_updates_preserve_downsampled_peaks() {
         pollster::block_on(async {
-            let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 backends: wgpu::Backends::GL,
-                ..Default::default()
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
             });
             let adapter = instance
                 .request_adapter(&wgpu::RequestAdapterOptions::default())
@@ -443,7 +443,7 @@ mod gpu_tests {
                 .request_device(&wgpu::DeviceDescriptor::default())
                 .await
                 .unwrap();
-            device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let columns = device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
                 size: (8192 * 16) as u64,
@@ -474,8 +474,8 @@ mod gpu_tests {
             );
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: None,
-                bind_group_layouts: &[&layout],
-                push_constant_ranges: &[],
+                bind_group_layouts: &[Some(&layout)],
+                immediate_size: 0,
             });
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: None,
@@ -568,6 +568,7 @@ mod gpu_tests {
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                             view: &view,
                             resolve_target: None,
+                            depth_slice: None,
                             ops: wgpu::Operations {
                                 load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                                 store: wgpu::StoreOp::Store,
@@ -576,6 +577,7 @@ mod gpu_tests {
                         depth_stencil_attachment: None,
                         timestamp_writes: None,
                         occlusion_query_set: None,
+                        multiview_mask: None,
                     });
                     pass.set_pipeline(&pipeline);
                     pass.set_bind_group(0, &bind_group, &[]);
@@ -603,9 +605,9 @@ mod gpu_tests {
                 readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
                     tx.send(r).unwrap();
                 });
-                device.poll(wgpu::PollType::Wait).unwrap();
+                device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                 rx.recv().unwrap().unwrap();
-                let mapped = readback.slice(..).get_mapped_range();
+                let mapped = readback.slice(..).get_mapped_range().expect("test readback should be mapped");
                 let pixels: Vec<u8> = (0..33)
                     .flat_map(|y| mapped[y * 256..y * 256 + 17 * 4].iter().copied())
                     .collect();
@@ -633,7 +635,7 @@ mod gpu_tests {
                 (temporal_alpha[1] - (temporal_alpha[0] + temporal_alpha[2]) * 0.5).abs() <= 2.0,
                 "subpixel phases must crossfade coverage linearly: {temporal_alpha:?}"
             );
-            assert!(device.pop_error_scope().await.is_none());
+            assert!(validation.pop().await.is_none());
         });
     }
 }

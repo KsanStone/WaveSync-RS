@@ -1,5 +1,110 @@
-use catppuccin_egui::Theme;
 use egui::Color32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Theme {
+    pub rosewater: Color32,
+    pub flamingo: Color32,
+    pub pink: Color32,
+    pub mauve: Color32,
+    pub red: Color32,
+    pub maroon: Color32,
+    pub peach: Color32,
+    pub yellow: Color32,
+    pub green: Color32,
+    pub teal: Color32,
+    pub sky: Color32,
+    pub sapphire: Color32,
+    pub blue: Color32,
+    pub lavender: Color32,
+    pub text: Color32,
+    pub subtext1: Color32,
+    pub subtext0: Color32,
+    pub overlay2: Color32,
+    pub overlay1: Color32,
+    pub overlay0: Color32,
+    pub surface2: Color32,
+    pub surface1: Color32,
+    pub surface0: Color32,
+    pub base: Color32,
+    pub mantle: Color32,
+    pub crust: Color32,
+}
+
+impl Theme {
+    const fn from_palette(flavor: catppuccin::FlavorName) -> Self {
+        let palette = &catppuccin::PALETTE.get_flavor(flavor).colors;
+        const fn color(c: catppuccin::Color) -> Color32 {
+            Color32::from_rgb(c.rgb.r, c.rgb.g, c.rgb.b)
+        }
+        Self {
+            rosewater: color(palette.rosewater),
+            flamingo: color(palette.flamingo),
+            pink: color(palette.pink),
+            mauve: color(palette.mauve),
+            red: color(palette.red),
+            maroon: color(palette.maroon),
+            peach: color(palette.peach),
+            yellow: color(palette.yellow),
+            green: color(palette.green),
+            teal: color(palette.teal),
+            sky: color(palette.sky),
+            sapphire: color(palette.sapphire),
+            blue: color(palette.blue),
+            lavender: color(palette.lavender),
+            text: color(palette.text),
+            subtext1: color(palette.subtext1),
+            subtext0: color(palette.subtext0),
+            overlay2: color(palette.overlay2),
+            overlay1: color(palette.overlay1),
+            overlay0: color(palette.overlay0),
+            surface2: color(palette.surface2),
+            surface1: color(palette.surface1),
+            surface0: color(palette.surface0),
+            base: color(palette.base),
+            mantle: color(palette.mantle),
+            crust: color(palette.crust),
+        }
+    }
+}
+pub const LATTE: Theme = Theme::from_palette(catppuccin::FlavorName::Latte);
+pub const FRAPPE: Theme = Theme::from_palette(catppuccin::FlavorName::Frappe);
+pub const MACCHIATO: Theme = Theme::from_palette(catppuccin::FlavorName::Macchiato);
+pub const MOCHA: Theme = Theme::from_palette(catppuccin::FlavorName::Mocha);
+
+/// Apply the palette while retaining the layout and sizing of the current style.
+pub fn set_theme(ctx: &egui::Context, theme: Theme) {
+    let mut visuals = ctx.global_style().visuals.clone();
+    let is_latte = theme == LATTE;
+    visuals.dark_mode = !is_latte;
+    visuals.hyperlink_color = theme.rosewater;
+    visuals.faint_bg_color = theme.surface0;
+    visuals.extreme_bg_color = theme.crust;
+    visuals.code_bg_color = theme.mantle;
+    visuals.warn_fg_color = theme.peach;
+    visuals.error_fg_color = theme.maroon;
+    visuals.window_fill = theme.base;
+    visuals.panel_fill = theme.base;
+    visuals.window_stroke.color = theme.overlay1;
+    let widgets = &mut visuals.widgets;
+    for (widget, fill) in [
+        (&mut widgets.noninteractive, theme.base),
+        (&mut widgets.inactive, theme.surface0),
+        (&mut widgets.hovered, theme.surface2),
+        (&mut widgets.active, theme.surface1),
+        (&mut widgets.open, theme.surface0),
+    ] {
+        widget.bg_fill = fill;
+        widget.weak_bg_fill = fill;
+        widget.bg_stroke.color = theme.overlay1;
+        widget.fg_stroke.color = theme.text;
+    }
+    visuals.selection.bg_fill = theme.blue.linear_multiply(if is_latte { 0.4 } else { 0.2 });
+    visuals.selection.stroke.color = theme.text;
+    let shadow = Color32::from_black_alpha(if is_latte { 25 } else { 96 });
+    visuals.window_shadow.color = shadow;
+    visuals.popup_shadow.color = shadow;
+    ctx.set_visuals(visuals);
+}
 
 pub const DRACULA: Theme = Theme {
     rosewater: Color32::from_rgb(248, 248, 242),
@@ -206,10 +311,10 @@ pub const DEEP_BLUE: Theme = Theme {
 };
 
 pub const THEMES: [(&str, Theme); 11] = [
-    ("Mocha", catppuccin_egui::MOCHA),
-    ("Frappe", catppuccin_egui::FRAPPE),
-    ("Macchiato", catppuccin_egui::MACCHIATO),
-    ("Latte", catppuccin_egui::LATTE),
+    ("Mocha", MOCHA),
+    ("Frappe", FRAPPE),
+    ("Macchiato", MACCHIATO),
+    ("Latte", LATTE),
     ("Dracula", DRACULA),
     ("Nord", NORD),
     ("Tokyo Night", TOKYO_NIGHT),
@@ -229,18 +334,18 @@ pub fn theme_name(theme: Theme) -> &'static str {
 pub fn theme_from_name(name: &str) -> Theme {
     // Keep compatibility with the misspelling used by older saved settings.
     if name == "Machiato" {
-        return catppuccin_egui::MACCHIATO;
+        return MACCHIATO;
     }
 
     THEMES
         .iter()
         .find_map(|(candidate_name, theme)| (*candidate_name == name).then_some(*theme))
-        .unwrap_or(catppuccin_egui::MOCHA)
+        .unwrap_or(MOCHA)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{THEMES, theme_from_name, theme_name};
+    use super::{MACCHIATO, THEMES, theme_from_name, theme_name};
 
     #[test]
     fn every_theme_round_trips_through_its_name() {
@@ -252,6 +357,6 @@ mod tests {
 
     #[test]
     fn old_macchiato_spelling_still_loads() {
-        assert_eq!(theme_from_name("Machiato"), catppuccin_egui::MACCHIATO);
+        assert_eq!(theme_from_name("Machiato"), MACCHIATO);
     }
 }

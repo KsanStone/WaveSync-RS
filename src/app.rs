@@ -1,8 +1,8 @@
 use crate::egui_tools::EguiRenderer;
 use crate::persistance::{Persistence, WINDOW_KEY};
 use crate::ui::visualizer::visualizer_widget::RenderArgs;
-use egui::{Context, IconData};
-use egui_wgpu::wgpu::SurfaceError;
+use egui::IconData;
+use egui_wgpu::wgpu::CurrentSurfaceTexture;
 use egui_wgpu::{ScreenDescriptor, wgpu};
 use log::{debug, info};
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,8 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
 use winit::event_loop::ControlFlow;
+use winit::event_loop::EventLoopProxy;
+use winit::monitor::MonitorHandle;
 #[cfg(target_os = "windows")]
 use winit::platform::windows::WindowAttributesExtWindows;
 #[cfg(target_os = "windows")]
@@ -225,6 +227,7 @@ impl AppState {
         window: &Window,
         width: u32,
         height: u32,
+        present_mode: wgpu::PresentMode,
     ) -> Self {
         let power_pref = wgpu::PowerPreference::None;
         let adapter = instance
@@ -232,9 +235,16 @@ impl AppState {
                 power_preference: power_pref,
                 force_fallback_adapter: false,
                 compatible_surface: Some(&surface),
+                ..Default::default()
             })
             .await
             .expect("Failed to find an appropriate adapter");
+
+        let adapter_info = adapter.get_info();
+        info!(
+            "Graphics adapter: {} ({:?})",
+            adapter_info.name, adapter_info.backend
+        );
 
         let timing_features =
             wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
@@ -242,11 +252,8 @@ impl AppState {
             | (adapter.features() & timing_features);
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
-                label: None,
                 required_features: features,
-                required_limits: Default::default(),
-                memory_hints: Default::default(),
-                trace: Default::default(),
+                ..Default::default()
             })
             .await
             .expect("Failed to create device");
@@ -280,10 +287,11 @@ impl AppState {
         let surface_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: *swapchain_format,
+            color_space: wgpu::SurfaceColorSpace::Auto,
             width,
             height,
-            present_mode: wgpu::PresentMode::AutoVsync,
-            desired_maximum_frame_latency: 0,
+            present_mode,
+            desired_maximum_frame_latency: 2,
             alpha_mode: alpha_mode.unwrap_or(wgpu::CompositeAlphaMode::Auto),
             view_formats: vec![],
         };
@@ -355,9 +363,47 @@ fn window_rect_is_visible(
     })
 }
 
+fn contains_window_center(bounds: &WindowRect, window: &WindowRect) -> bool {
+    // Double coordinates to preserve half-pixel centers and handle negative origins.
+    let center_x = 2 * i64::from(window.x) + i64::from(window.width);
+    let center_y = 2 * i64::from(window.y) + i64::from(window.height);
+    let left = 2 * i64::from(bounds.x);
+    let top = 2 * i64::from(bounds.y);
+    (left..left + 2 * i64::from(bounds.width)).contains(&center_x)
+        && (top..top + 2 * i64::from(bounds.height)).contains(&center_y)
+}
+
+fn centered_monitor(window: &Window) -> Option<MonitorHandle> {
+    if let Ok(position) = window.outer_position() {
+        let size = window.outer_size();
+        let rect = WindowRect {
+            x: position.x,
+            y: position.y,
+            width: size.width,
+            height: size.height,
+        };
+        if let Some(monitor) = window.available_monitors().find(|monitor| {
+            let position = monitor.position();
+            let size = monitor.size();
+            contains_window_center(
+                &WindowRect {
+                    x: position.x,
+                    y: position.y,
+                    width: size.width,
+                    height: size.height,
+                },
+                &rect,
+            )
+        }) {
+            return Some(monitor);
+        }
+    }
+    window.current_monitor()
+}
+
 #[derive(Default)]
 struct FrameTrace {
-    previous: Option<Instant>,
+    previous: Option<(Instant, [f64; 4])>,
     window_start: Option<Instant>,
     frames: u32,
     maxima: [f64; 5],
@@ -366,11 +412,11 @@ struct FrameTrace {
 
 impl FrameTrace {
     fn record(&mut self, start: Instant, stages: [f64; 4]) -> bool {
-        let Some(previous) = self.previous.replace(start) else {
+        let Some((previous, previous_stages)) = self.previous.replace((start, stages)) else {
             return false;
         };
         let interval = start.duration_since(previous).as_secs_f64() * 1000.0;
-        let [acquire, prepare, submit, present] = stages;
+        let [acquire, prepare, submit, present] = previous_stages;
         let frame = [interval, acquire, prepare, submit, present];
         if interval > self.slowest[0] {
             self.slowest = frame;
@@ -382,6 +428,17 @@ impl FrameTrace {
         start.duration_since(*self.window_start.get_or_insert(previous)) >= Duration::from_secs(1)
     }
 }
+
+pub struct FramePulse {
+    #[cfg(target_os = "windows")]
+    worker: Arc<vblank::Signal>,
+    #[cfg(target_os = "windows")]
+    tick: Instant,
+}
+
+#[cfg(target_os = "windows")]
+#[path = "vblank.rs"]
+mod vblank;
 
 pub struct App {
     instance: wgpu::Instance,
@@ -396,10 +453,17 @@ pub struct App {
     window_background: WindowBackground,
     next_frame: Instant,
     frame_interval: Option<Duration>,
+    monitor: Option<MonitorHandle>,
+    refresh_millihertz: Option<u32>,
+    monitor_checked_at: Option<Instant>,
+    #[cfg(target_os = "windows")]
+    pulse_proxy: EventLoopProxy<FramePulse>,
+    #[cfg(target_os = "windows")]
+    vblank_worker: Option<vblank::Worker>,
 }
 
 pub trait AppHandler {
-    fn update(&mut self, ctx: &Context);
+    fn update(&mut self, ui: &mut egui::Ui);
 
     fn save(&mut self, persistence: &mut Persistence);
 
@@ -411,19 +475,24 @@ pub trait AppHandler {
 }
 
 impl App {
-    pub fn new<F>(name: &'static str, icon: IconData, handler_creator: F) -> Self
+    pub fn new<F>(
+        name: &'static str,
+        icon: IconData,
+        _pulse_proxy: EventLoopProxy<FramePulse>,
+        handler_creator: F,
+    ) -> Self
     where
         F: FnOnce(&mut Persistence) -> Box<dyn AppHandler>,
     {
         #[cfg(target_os = "windows")]
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             // WGPU's usual DXGI HWND swapchain is opaque on many Windows drivers. The OpenGL
             // backend uses a composited surface that can preserve the alpha cleared by egui.
             backends: wgpu::Backends::GL,
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         #[cfg(not(target_os = "windows"))]
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let mut persistence = Persistence::new(name, "WaveSync");
 
         Self {
@@ -439,6 +508,13 @@ impl App {
             window_background: WindowBackground::Solid,
             next_frame: Instant::now(),
             frame_interval: None,
+            monitor: None,
+            refresh_millihertz: None,
+            monitor_checked_at: None,
+            #[cfg(target_os = "windows")]
+            pulse_proxy: _pulse_proxy,
+            #[cfg(target_os = "windows")]
+            vblank_worker: None,
         }
     }
 
@@ -461,6 +537,7 @@ impl App {
             &window,
             initial_width,
             initial_height,
+            self.handler.frame_settings().present_mode(),
         )
         .await;
 
@@ -482,11 +559,85 @@ impl App {
         }
         self.window.get_or_insert(window);
         self.state.get_or_insert(state);
+        self.refresh_pacing_monitor();
+    }
+
+    fn refresh_pacing_monitor(&mut self) {
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        let now = Instant::now();
+        self.monitor_checked_at = Some(now);
+        let monitor = centered_monitor(window);
+        let refresh = monitor
+            .as_ref()
+            .and_then(MonitorHandle::refresh_rate_millihertz);
+        if self.monitor != monitor || self.refresh_millihertz != refresh {
+            #[cfg(target_os = "windows")]
+            {
+                self.vblank_worker = None;
+            }
+            self.monitor = monitor;
+            self.refresh_millihertz = refresh;
+            self.next_frame = now;
+            self.frame_interval = None;
+            self.frame_trace = FrameTrace::default();
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn sync_vblank_worker(&mut self, minimized: bool) {
+        let settings = self.handler.frame_settings();
+        let Some(refresh) = self.refresh_millihertz.filter(|&rate| rate > 0) else {
+            self.vblank_worker = None;
+            return;
+        };
+        let period = Duration::from_secs_f64(1000.0 / f64::from(refresh));
+        if minimized || !settings.vsync || settings.interval(None).is_some_and(|cap| cap > period) {
+            if self.vblank_worker.take().is_some() {
+                self.next_frame = Instant::now();
+                self.frame_interval = None;
+            }
+            return;
+        }
+        if self.vblank_worker.is_none()
+            && let Some(name) = self.monitor.as_ref().and_then(MonitorHandle::name)
+        {
+            self.vblank_worker = Some(vblank::Worker::start(
+                name,
+                period,
+                self.pulse_proxy.clone(),
+            ));
+        }
+    }
+
+    fn schedule_next_frame(&mut self, frame_start: Instant, interval: Option<Duration>) {
+        #[cfg(target_os = "windows")]
+        if let Some(worker) = self.vblank_worker.as_ref()
+            && worker.is_pacing()
+        {
+            // The next pulse normally replaces this deadline. Keep a timer fallback
+            // for an output that stops providing pulses.
+            self.next_frame = frame_start + worker.period * 4;
+            self.frame_interval = interval;
+            return;
+        }
+        self.next_frame = match interval {
+            Some(period) if interval == self.frame_interval => {
+                next_frame_deadline(self.next_frame, frame_start, period)
+            }
+            Some(period) => frame_start + period,
+            None => frame_start,
+        };
+        self.frame_interval = interval;
     }
 
     fn handle_resized(&mut self, width: u32, height: u32) {
         if width > 0 && height > 0 {
-            self.state.as_mut().unwrap().resize_surface(width, height);
+            let state = self.state.as_mut().unwrap();
+            if state.surface_config.width != width || state.surface_config.height != height {
+                state.resize_surface(width, height);
+            }
         }
     }
 
@@ -528,20 +679,37 @@ impl App {
 
         let acquire_ms = trace_start.map(|start| start.elapsed().as_secs_f64() * 1000.0);
 
-        match surface_texture {
-            Err(SurfaceError::Outdated) => {
-                // Ignoring outdated to allow resizing and minimization
-                println!("wgpu surface outdated");
+        let (surface_texture, suboptimal) = match surface_texture {
+            CurrentSurfaceTexture::Success(texture) => (texture, false),
+            CurrentSurfaceTexture::Suboptimal(texture) => (texture, true),
+            CurrentSurfaceTexture::Outdated => {
+                profiling::scope!("wgpu.recover_surface");
+                state
+                    .surface
+                    .configure(&state.device, &state.surface_config);
                 return;
             }
-            Err(_) => {
-                surface_texture.expect("Failed to acquire next swap chain texture");
+            CurrentSurfaceTexture::Lost => {
+                profiling::scope!("wgpu.recreate_surface");
+                let window = self.window.as_ref().unwrap();
+                state.surface = self
+                    .instance
+                    .create_surface(window.clone())
+                    .expect("Failed to recreate surface");
+                state
+                    .surface
+                    .configure(&state.device, &state.surface_config);
                 return;
             }
-            Ok(_) => {}
+            CurrentSurfaceTexture::Timeout => {
+                debug!("Surface acquisition timed out");
+                return;
+            }
+            CurrentSurfaceTexture::Occluded => return,
+            CurrentSurfaceTexture::Validation => {
+                panic!("Failed to acquire surface texture due to a validation error")
+            }
         };
-
-        let surface_texture = surface_texture.unwrap();
 
         let surface_view = surface_texture
             .texture
@@ -557,37 +725,15 @@ impl App {
             data.insert_temp(egui::Id::new("performance"), state.performance.snapshot())
         });
 
-        // Start every frame with transparent pixels so DWM can compose Mica/Acrylic behind the UI.
-        {
-            let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("clear transparent window background"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &surface_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-        }
-
         let window = self.window.as_ref().unwrap();
 
-        {
-            {
-                profiling::scope!("egui.begin_frame");
-                state.egui_renderer.ppp(screen_descriptor.pixels_per_point);
-                state.egui_renderer.begin_frame(window);
-            }
-
-            let ctx = state.egui_renderer.context();
-            #[cfg(target_os = "windows")]
-            crate::window_frame::titlebar(ctx, window);
-            self.handler.update(ctx);
+        let callback_commands = {
+            state.egui_renderer.ppp(screen_descriptor.pixels_per_point);
+            let output = state.egui_renderer.run_frame(window, |ui| {
+                #[cfg(target_os = "windows")]
+                crate::window_frame::titlebar(ui, window);
+                self.handler.update(ui);
+            });
 
             let requested_background = self.handler.window_background();
             if requested_background != self.window_background {
@@ -595,13 +741,14 @@ impl App {
                 self.window_background = requested_background;
             }
 
-            state.egui_renderer.end_frame_and_draw(
+            let callback_commands = state.egui_renderer.draw(
                 &state.device,
                 &state.queue,
                 &mut encoder,
                 window,
                 &surface_view,
                 &screen_descriptor,
+                output,
             );
 
             self.handler.post_egui(RenderArgs {
@@ -612,7 +759,8 @@ impl App {
                 window_surface_view: &surface_view,
                 screen_descriptor: &screen_descriptor,
             });
-        }
+            callback_commands
+        };
 
         state.performance.end_gpu(&mut encoder, measured);
         let command_buffer = {
@@ -625,14 +773,23 @@ impl App {
         let submit_start = trace_start.map(|_| Instant::now());
         {
             profiling::scope!("wgpu.submit");
-            state.queue.submit(Some(command_buffer));
+            state
+                .queue
+                .submit(callback_commands.into_iter().chain([command_buffer]));
         }
         let submit_ms = submit_start.map(|start| start.elapsed().as_secs_f64() * 1000.0);
         state.performance.submitted(measured, cpu_ms);
         let present_start = trace_start.map(|_| Instant::now());
         {
             profiling::scope!("wait.present");
-            surface_texture.present();
+            window.pre_present_notify();
+            state.queue.present(surface_texture);
+        }
+        if suboptimal {
+            profiling::scope!("wgpu.reconfigure_surface");
+            state
+                .surface
+                .configure(&state.device, &state.surface_config);
         }
 
         if let (Some(start), Some(acquire), Some(submit), Some(present_start)) =
@@ -643,7 +800,7 @@ impl App {
                 .frame_trace
                 .record(start, [acquire, cpu_ms, submit, present])
             {
-                let monitor = window.current_monitor();
+                let monitor = self.monitor.as_ref();
                 let name = monitor.as_ref().and_then(|monitor| monitor.name());
                 let position = monitor.as_ref().map(|monitor| monitor.position());
                 let hz = monitor
@@ -651,11 +808,12 @@ impl App {
                     .and_then(|monitor| monitor.refresh_rate_millihertz())
                     .map(|millihertz| millihertz as f64 / 1000.0);
                 log::debug!(target: "frame_timing",
-                    "monitor={name:?} position={position:?} hz={hz:?} size={}x{} mode={:?} frames={} ms [interval, acquire, prepare, submit, present]: max={:.2?}, longest_interval={:.2?}",
-                    size.width, size.height, state.surface_config.present_mode, self.frame_trace.frames,
+                    "monitor={name:?} position={position:?} hz={hz:?} size={}x{} mode={:?} target_ms={:?} frames={} ms [interval, acquire, prepare, submit, present]: max={:.2?}, prior_frame_for_longest_interval={:.2?}",
+                    size.width, size.height, state.surface_config.present_mode,
+                    self.frame_interval.map(|period| period.as_secs_f64() * 1000.0), self.frame_trace.frames,
                     self.frame_trace.maxima, self.frame_trace.slowest);
                 self.frame_trace = FrameTrace {
-                    previous: Some(start),
+                    previous: self.frame_trace.previous,
                     window_start: Some(start),
                     ..FrameTrace::default()
                 };
@@ -705,8 +863,11 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<FramePulse> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
         let mut window_attributes = Window::default_attributes()
             .with_title(self.name)
             .with_transparent(true);
@@ -766,14 +927,33 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let minimized = self
+            .window
+            .as_ref()
+            .and_then(|window| window.is_minimized())
+            == Some(true);
+        #[cfg(target_os = "windows")]
+        self.sync_vblank_worker(minimized);
         if let Some(window) = &self.window {
-            if window.is_minimized() == Some(true) {
+            if minimized {
                 event_loop.set_control_flow(ControlFlow::Wait);
             } else if Instant::now() >= self.next_frame {
                 window.request_redraw();
                 event_loop.set_control_flow(ControlFlow::Wait);
             } else {
                 event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn user_event(&mut self, _: &ActiveEventLoop, pulse: FramePulse) {
+        if let Some(worker) = self.vblank_worker.as_mut()
+            && worker.accepts(&pulse)
+        {
+            let deadline = pulse.tick + worker.period / 2;
+            if deadline + worker.period / 2 > Instant::now() {
+                self.next_frame = deadline;
             }
         }
     }
@@ -792,6 +972,12 @@ impl ApplicationHandler for App {
                 event_loop.exit();
             }
             WindowEvent::RedrawRequested => {
+                if self
+                    .monitor_checked_at
+                    .is_none_or(|checked| checked.elapsed() >= Duration::from_secs(1))
+                {
+                    self.refresh_pacing_monitor();
+                }
                 let frame_start = Instant::now();
                 if frame_start < self.next_frame {
                     return;
@@ -800,6 +986,7 @@ impl ApplicationHandler for App {
                 if let Some(state) = self.state.as_mut() {
                     let mode = settings.present_mode();
                     if state.surface_config.present_mode != mode {
+                        self.frame_trace = FrameTrace::default();
                         state.surface_config.present_mode = mode;
                         state
                             .surface
@@ -808,31 +995,19 @@ impl ApplicationHandler for App {
                 }
                 self.handle_redraw();
                 let settings = self.handler.frame_settings();
-                let refresh = if settings.vsync {
-                    self.window
-                        .as_ref()
-                        .and_then(|window| window.current_monitor())
-                        .and_then(|monitor| monitor.refresh_rate_millihertz())
-                } else {
-                    None
-                };
-                let interval = settings.interval(refresh);
-                self.next_frame = match interval {
-                    Some(period) if interval == self.frame_interval => {
-                        next_frame_deadline(self.next_frame, frame_start, period)
-                    }
-                    Some(period) => frame_start + period,
-                    None => frame_start,
-                };
-                self.frame_interval = interval;
+                let interval = settings.interval(self.refresh_millihertz);
+                self.schedule_next_frame(frame_start, interval);
             }
+            WindowEvent::Moved(_) => self.refresh_pacing_monitor(),
             WindowEvent::ScaleFactorChanged { .. } => {
+                self.refresh_pacing_monitor();
                 self.next_frame = Instant::now();
                 self.window.as_ref().unwrap().request_redraw();
             }
             WindowEvent::Resized(new_size) => {
                 self.next_frame = Instant::now();
                 self.handle_resized(new_size.width, new_size.height);
+                self.refresh_pacing_monitor();
             }
             WindowEvent::Focused(_) if self.window_background == WindowBackground::Acrylic => {
                 // Windows can drop legacy acrylic when activation changes; request it again,
@@ -933,6 +1108,30 @@ mod tests {
             super::next_frame_deadline(deadline, deadline + ms(20), ms(6)),
             deadline + ms(24)
         );
+    }
+
+    #[test]
+    fn monitor_ownership_follows_the_outer_window_center() {
+        let left = monitor(-1920, 357, 1920, 1080);
+        let main = monitor(0, 0, 2560, 1440);
+        let over_left = monitor(-501, 400, 1000, 600);
+        let exactly_on_seam = monitor(-500, 400, 1000, 600);
+        assert!(super::contains_window_center(&left, &over_left));
+        assert!(!super::contains_window_center(&main, &over_left));
+        assert!(!super::contains_window_center(&left, &exactly_on_seam));
+        assert!(super::contains_window_center(&main, &exactly_on_seam));
+    }
+
+    #[test]
+    fn frame_trace_attributes_a_gap_to_the_work_before_it() {
+        let mut trace = super::FrameTrace::default();
+        let first = super::Instant::now();
+        trace.record(first, [0.0, 9.0, 1.0, 0.0]);
+        trace.record(
+            first + super::Duration::from_millis(12),
+            [0.0, 2.0, 1.0, 0.0],
+        );
+        assert_eq!(trace.slowest, [12.0, 0.0, 9.0, 1.0, 0.0]);
     }
 
     fn monitor(x: i32, y: i32, width: u32, height: u32) -> WindowRect {

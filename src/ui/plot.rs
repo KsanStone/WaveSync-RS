@@ -235,7 +235,7 @@ mod aspect_tests {
         let margin = data.canvas_margin();
         let outer_size = egui::vec2(300.0, 300.0) + margin.sum();
         assert_ne!(outer_size.x, outer_size.y);
-        let _ = ctx.run(
+        let _ = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -243,8 +243,8 @@ mod aspect_tests {
                 )),
                 ..Default::default()
             },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            |root_ui| {
+                egui::CentralPanel::default().show(root_ui, |ui| {
                     let mut child = ui.new_child(
                         egui::UiBuilder::new()
                             .max_rect(Rect::from_min_size(ui.cursor().min, outer_size)),

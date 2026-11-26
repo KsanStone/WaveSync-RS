@@ -43,9 +43,9 @@ mod tests {
     fn gradient_cache_and_fill_pipelines_render_both_modes() {
         use wgpu::util::DeviceExt;
         pollster::block_on(async {
-            let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 backends: wgpu::Backends::GL,
-                ..Default::default()
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
             });
             let adapter = instance
                 .request_adapter(&wgpu::RequestAdapterOptions::default())
@@ -55,7 +55,7 @@ mod tests {
                 .request_device(&wgpu::DeviceDescriptor::default())
                 .await
                 .unwrap();
-            device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let gradient = GradientTexture::new(&device, GRADIENT_RESOLUTION);
             let palettes = [
                 Gradient::new(vec![
@@ -128,15 +128,15 @@ mod tests {
                 let (layout, bind) =
                     crate::ui::uniform_bindings(&device, 0, &uniform, "radial test");
                 let layouts = if radial {
-                    vec![&layout, &gradient.layout]
+                    vec![Some(&layout), Some(&gradient.layout)]
                 } else {
-                    vec![&gradient.layout]
+                    vec![Some(&gradient.layout)]
                 };
                 let pipeline_layout =
                     device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                         label: None,
                         bind_group_layouts: &layouts,
-                        push_constant_ranges: &[],
+                        immediate_size: 0,
                     });
                 let source = [
                     include_str!("../../shader/instanced_bars.wgsl"),
@@ -153,7 +153,7 @@ mod tests {
                 let fill_attributes = wgpu::vertex_attr_array![1=>Float32x4];
                 let mut buffers = vec![crate::ui::VERTEX_2D_BUFFER_LAYOUT];
                 if !radial {
-                    buffers.push(wgpu::VertexBufferLayout {
+                    buffers.push(Some(wgpu::VertexBufferLayout {
                         array_stride: if kind == 0 { 12 } else { 16 },
                         step_mode: wgpu::VertexStepMode::Instance,
                         attributes: if kind == 0 {
@@ -161,7 +161,7 @@ mod tests {
                         } else {
                             &fill_attributes
                         },
-                    });
+                    }));
                 }
                 let pipeline = crate::ui::create_pipeline_color(
                     &device,
@@ -185,6 +185,7 @@ mod tests {
                             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                                 view: &view,
                                 resolve_target: None,
+                                depth_slice: None,
                                 ops: wgpu::Operations {
                                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                                     store: wgpu::StoreOp::Store,
@@ -193,6 +194,7 @@ mod tests {
                             depth_stencil_attachment: None,
                             timestamp_writes: None,
                             occlusion_query_set: None,
+                            multiview_mask: None,
                         });
                         pass.set_pipeline(&pipeline);
                         pass.set_vertex_buffer(0, vertex.slice(..));
@@ -222,9 +224,9 @@ mod tests {
                     readback
                         .slice(..)
                         .map_async(wgpu::MapMode::Read, move |r| tx.send(r).unwrap());
-                    device.poll(wgpu::PollType::Wait).unwrap();
+                    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                     rx.recv().unwrap().unwrap();
-                    let data = readback.slice(..).get_mapped_range();
+                    let data = readback.slice(..).get_mapped_range().expect("test readback should be mapped");
                     assert!(data.chunks(4).any(|pixel| pixel[3] > 0));
                     if let Some(ref first) = first {
                         assert_ne!(&data[..], first);
@@ -243,7 +245,7 @@ mod tests {
                 }
             }
             preview.save("target/graph-gradients.png").unwrap();
-            assert!(device.pop_error_scope().await.is_none());
+            assert!(validation.pop().await.is_none());
         });
     }
 }

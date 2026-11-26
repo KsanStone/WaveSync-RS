@@ -334,8 +334,8 @@ impl CallbackTrait for SpectrogramVisualizerCallback {
 
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("waveform layout"),
-                bind_group_layouts: &[&bind_group_layout, &gradient.layout],
-                push_constant_ranges: &[],
+                bind_group_layouts: &[Some(&bind_group_layout), Some(&gradient.layout)],
+                immediate_size: 0,
             });
 
             self.visualizer.scratch.lock().unwrap().uniform_uploads = Default::default();

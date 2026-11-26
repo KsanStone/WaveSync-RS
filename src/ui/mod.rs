@@ -42,7 +42,7 @@ const fn quad_to_triangles(x_min: f32, y_min: f32, x_max: f32, y_max: f32) -> [[
 pub const QUAD_VERTICES: [[f32; 2]; 6] = quad_to_triangles(0.0, 0.0, 1.0, 1.0);
 pub const FULL_SCREEN_QUAD: [[f32; 2]; 6] = quad_to_triangles(-1.0, -1.0, 1.0, 1.0);
 
-pub const VERTEX_2D_BUFFER_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+pub const VERTEX_2D_BUFFER_LAYOUT: Option<wgpu::VertexBufferLayout<'static>> = Some(wgpu::VertexBufferLayout {
     array_stride: size_of::<[f32; 2]>() as wgpu::BufferAddress,
     step_mode: wgpu::VertexStepMode::Vertex,
     attributes: &[wgpu::VertexAttribute {
@@ -50,7 +50,7 @@ pub const VERTEX_2D_BUFFER_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::Ver
         shader_location: 0,
         format: wgpu::VertexFormat::Float32x2,
     }],
-};
+});
 
 #[macro_export]
 macro_rules! create_shader {
@@ -67,7 +67,7 @@ fn create_pipeline(
     shader: &wgpu::ShaderModule,
     pipeline_layout: &wgpu::PipelineLayout,
     topology: wgpu::PrimitiveTopology,
-    buffers: &[wgpu::VertexBufferLayout<'_>],
+    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
     name: &'static str,
 ) -> wgpu::RenderPipeline {
     create_pipeline_color(
@@ -88,7 +88,7 @@ fn create_pipeline_color(
     shader: &wgpu::ShaderModule,
     pipeline_layout: &wgpu::PipelineLayout,
     topology: wgpu::PrimitiveTopology,
-    buffers: &[wgpu::VertexBufferLayout<'_>],
+    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
     name: &'static str,
     target_format: wgpu::TextureFormat,
     blend: BlendState,
@@ -118,7 +118,7 @@ fn create_pipeline_color(
         },
         depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
-        multiview: None,
+        multiview_mask: None,
         cache: None,
     })
 }
@@ -395,7 +395,7 @@ pub fn freq_spectrum_select(ui: &mut Ui, min: &mut u32, max: &mut u32, f_max: u3
     let min_sep = 500u32;
 
     let drag_width =
-        ui.fonts(|f| f.glyph_width(&egui::TextStyle::Body.resolve(ui.style()), '0')) * 10.0;
+        ui.fonts_mut(|f| f.glyph_width(&egui::TextStyle::Body.resolve(ui.style()), '0')) * 10.0;
 
     ui.add_sized(
         [drag_width, 18.0],

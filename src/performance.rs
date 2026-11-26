@@ -133,14 +133,14 @@ impl Performance {
             if let Some(result) = gpu.pending.as_ref().and_then(|rx| rx.try_recv().ok()) {
                 gpu.pending = None;
                 if result.is_ok() {
-                    let mapped = gpu.readback.slice(..).get_mapped_range();
-                    let start = u64::from_ne_bytes(mapped[0..8].try_into().unwrap());
-                    let end = u64::from_ne_bytes(mapped[8..16].try_into().unwrap());
-                    if end >= start {
-                        self.gpu_samples
-                            .push((end - start) as f64 * gpu.period / 1_000_000.0);
+                    if let Ok(mapped) = gpu.readback.slice(..).get_mapped_range() {
+                        let start = u64::from_ne_bytes(mapped[0..8].try_into().unwrap());
+                        let end = u64::from_ne_bytes(mapped[8..16].try_into().unwrap());
+                        if end >= start {
+                            self.gpu_samples
+                                .push((end - start) as f64 * gpu.period / 1_000_000.0);
+                        }
                     }
-                    drop(mapped);
                     gpu.readback.unmap();
                 }
             }

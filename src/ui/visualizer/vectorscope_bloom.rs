@@ -136,9 +136,9 @@ mod gpu_tests {
     #[ignore = "requires a GL adapter; run explicitly with --ignored"]
     fn moderate_sources_bloom_and_brighter_sources_spread_further() {
         pollster::block_on(async {
-            let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 backends: wgpu::Backends::GL,
-                ..Default::default()
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
             });
             let adapter = instance
                 .request_adapter(&wgpu::RequestAdapterOptions::default())
@@ -151,7 +151,7 @@ mod gpu_tests {
                 })
                 .await
                 .unwrap();
-            device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let source = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("bloom regression source"),
                 size: wgpu::Extent3d {
@@ -212,9 +212,9 @@ mod gpu_tests {
                     .map_async(wgpu::MapMode::Read, move |result| {
                         tx.send(result).unwrap();
                     });
-                device.poll(wgpu::PollType::Wait).unwrap();
+                device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                 rx.recv().unwrap().unwrap();
-                let mapped = readback.slice(..).get_mapped_range();
+                let mapped = readback.slice(..).get_mapped_range().expect("test readback should be mapped");
                 let mut total = 0.0f32;
                 let mut outer = 0.0f32;
                 for y in 0..32 {
@@ -283,7 +283,7 @@ mod gpu_tests {
                 primitive: Default::default(),
                 depth_stencil: None,
                 multisample: Default::default(),
-                multiview: None,
+                multiview_mask: None,
                 cache: None,
             });
             let quad = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -350,6 +350,7 @@ mod gpu_tests {
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                             view: &output_view,
                             resolve_target: None,
+                            depth_slice: None,
                             ops: wgpu::Operations {
                                 load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                                 store: wgpu::StoreOp::Store,
@@ -358,6 +359,7 @@ mod gpu_tests {
                         depth_stencil_attachment: None,
                         timestamp_writes: None,
                         occlusion_query_set: None,
+                        multiview_mask: None,
                     });
                     pass.set_pipeline(&pipeline);
                     pass.set_bind_group(0, &bindings, &[]);
@@ -381,9 +383,9 @@ mod gpu_tests {
                 readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
                     tx.send(r).unwrap();
                 });
-                device.poll(wgpu::PollType::Wait).unwrap();
+                device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                 rx.recv().unwrap().unwrap();
-                let pixels = readback.slice(..).get_mapped_range();
+                let pixels = readback.slice(..).get_mapped_range().expect("test readback should be mapped");
                 let pixel = |x: usize| &pixels[31 * 256 + x * 4..31 * 256 + x * 4 + 4];
                 if strength == 0.0 {
                     assert_eq!(pixel(36)[3], 0, "disabled bloom must not add a halo");
@@ -409,7 +411,7 @@ mod gpu_tests {
                 readback.unmap();
             }
 
-            assert!(device.pop_error_scope().await.is_none());
+            assert!(validation.pop().await.is_none());
         });
     }
 }

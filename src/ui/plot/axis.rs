@@ -363,9 +363,9 @@ mod tests {
             ),
         ] {
             let ctx = Context::default();
-            let output = ctx.run(Default::default(), |ctx| {
+            let output = ctx.run_ui(Default::default(), |ui| {
                 paint_axis(
-                    &ctx.layer_painter(LayerId::background()),
+                    &ui.ctx().layer_painter(LayerId::background()),
                     &axis,
                     rect,
                     // The run callback may be invoked more than once.

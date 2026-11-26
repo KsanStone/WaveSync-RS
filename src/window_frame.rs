@@ -113,7 +113,7 @@ fn caption_hit(width: f32, x: f32, y: f32) -> u32 {
     }
 }
 
-pub(crate) fn titlebar(ctx: &egui::Context, window: &Window) {
+pub(crate) fn titlebar(ui: &mut egui::Ui, window: &Window) {
     let Some(handle) = hwnd(window) else { return };
     let data = unsafe { GetPropW(handle, windows::core::w!("WaveSync.CustomFrame")) };
     if data.is_invalid() {
@@ -124,15 +124,17 @@ pub(crate) fn titlebar(ctx: &egui::Context, window: &Window) {
     if frame.fullscreen.get() {
         return;
     }
-    frame.scale.set(ctx.pixels_per_point());
+    frame.scale.set(ui.ctx().pixels_per_point());
     // Reserve layout space without an egui input region over the non-client caption.
-    let rect = egui::TopBottomPanel::top("custom_windows_titlebar")
-        .exact_height(HEIGHT)
+    let rect = egui::Panel::top("custom_windows_titlebar")
+        .resizable(false)
+        .exact_size(HEIGHT)
         .frame(egui::Frame::NONE)
-        .show(ctx, |_| {})
+        .show(ui, |_| {})
         .response
         .rect;
     // The app paints its full-window backdrop later on the background layer.
+    let ctx = ui.ctx();
     let painter = egui::Painter::new(
         ctx.clone(),
         egui::LayerId::new(egui::Order::Foreground, egui::Id::new("window_caption")),

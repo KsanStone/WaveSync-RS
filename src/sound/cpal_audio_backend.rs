@@ -32,7 +32,7 @@ macro_rules! impl_stream_methods {
             let mut channel_data = vec![Vec::new(); channels];
             let stream = device.build_input_stream(
                 config,
-                move |data: &[$sample_type], _: &cpal::InputCallbackInfo| {
+                move |data: &[$sample_type], _: &cpal::CallbackInfo| {
                     for channel in &mut channel_data {
                         channel.resize(data.len() / channels, 0.0);
                     }
@@ -271,7 +271,7 @@ impl AudioBackend for CpalAudioBackend {
 
         thread::spawn(move || match make_stream(&device, config, channels) {
             Ok(stream) => {
-                if let Err(e) = stream.play() {
+                if let Err(e) = stream.start() {
                     error!(
                         "Error starting capture for device '{}': {}",
                         device_label(&device),

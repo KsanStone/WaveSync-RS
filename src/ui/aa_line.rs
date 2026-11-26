@@ -235,8 +235,8 @@ impl AaLines {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("AA line layout"),
-            bind_group_layouts: &[&layout],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("AA line shader"),
@@ -264,12 +264,12 @@ impl AaLines {
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label:Some("AA line pipeline"), layout:Some(&pipeline_layout),
             vertex:wgpu::VertexState { module:&shader, entry_point:Some("vs_main"), compilation_options:Default::default(),
-                buffers:&[wgpu::VertexBufferLayout { array_stride:size_of::<Segment>() as u64, step_mode:wgpu::VertexStepMode::Instance,
-                    attributes:&wgpu::vertex_attr_array![0=>Float32x2,1=>Float32x2,2=>Float32x2,3=>Float32x2,4=>Float32,5=>Uint32] }],
+                buffers:&[Some(wgpu::VertexBufferLayout { array_stride:size_of::<Segment>() as u64, step_mode:wgpu::VertexStepMode::Instance,
+                    attributes:&wgpu::vertex_attr_array![0=>Float32x2,1=>Float32x2,2=>Float32x2,3=>Float32x2,4=>Float32,5=>Uint32] })],
             },
             fragment:Some(wgpu::FragmentState { module:&shader, entry_point:Some(entry), compilation_options:Default::default(),
                 targets:&[Some(wgpu::ColorTargetState { format, blend:Some(blend), write_mask:wgpu::ColorWrites::ALL })] }),
-            primitive:wgpu::PrimitiveState::default(), depth_stencil:None, multisample:wgpu::MultisampleState::default(), multiview:None, cache:None,
+            primitive:wgpu::PrimitiveState::default(), depth_stencil:None, multisample:wgpu::MultisampleState::default(), multiview_mask:None, cache:None,
         });
         Self {
             instances,
@@ -414,9 +414,9 @@ mod gpu_tests {
     #[ignore = "requires a GL adapter; run explicitly with --ignored"]
     fn offscreen_color_stroke_has_partial_coverage_and_intensity_pipeline_is_valid() {
         pollster::block_on(async {
-            let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 backends: wgpu::Backends::GL,
-                ..Default::default()
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
             });
             let adapter = instance
                 .request_adapter(&wgpu::RequestAdapterOptions::default())
@@ -429,7 +429,7 @@ mod gpu_tests {
                 })
                 .await
                 .unwrap();
-            device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let lines = AaLines::new(&device, 4, Target::Color);
             let _intensity = AaLines::new(&device, 4, Target::Intensity);
             let mut scratch = LineScratch::default();
@@ -469,6 +469,7 @@ mod gpu_tests {
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: &view,
                         resolve_target: None,
+                        depth_slice: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                             store: wgpu::StoreOp::Store,
@@ -477,6 +478,7 @@ mod gpu_tests {
                     depth_stencil_attachment: None,
                     timestamp_writes: None,
                     occlusion_query_set: None,
+                    multiview_mask: None,
                 });
                 lines.draw(&mut pass, scratch.segments.len());
             }
@@ -501,9 +503,9 @@ mod gpu_tests {
             readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
                 tx.send(r).unwrap();
             });
-            device.poll(wgpu::PollType::Wait).unwrap();
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             rx.recv().unwrap().unwrap();
-            let mapped = readback.slice(..).get_mapped_range();
+            let mapped = readback.slice(..).get_mapped_range().expect("test readback should be mapped");
             let alpha: Vec<_> = (0..32)
                 .flat_map(|row| {
                     mapped[row * 256..row * 256 + 128]
@@ -522,7 +524,7 @@ mod gpu_tests {
             drop(mapped);
             readback.unmap();
             assert!(
-                device.pop_error_scope().await.is_none(),
+                validation.pop().await.is_none(),
                 "AA pipelines must validate on the app's GL backend"
             );
         });
@@ -531,9 +533,9 @@ mod gpu_tests {
     #[ignore = "requires a GL adapter; run explicitly with --ignored"]
     fn dense_steep_polyline_has_no_missing_rows() {
         pollster::block_on(async {
-            let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 backends: wgpu::Backends::GL,
-                ..Default::default()
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
             });
             let adapter = instance
                 .request_adapter(&wgpu::RequestAdapterOptions::default())
@@ -546,7 +548,7 @@ mod gpu_tests {
                 })
                 .await
                 .unwrap();
-            device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let lines = AaLines::new(&device, 4, Target::Color);
             let _intensity = AaLines::new(&device, 4, Target::Intensity);
             let mut scratch = LineScratch::default();
@@ -589,6 +591,7 @@ mod gpu_tests {
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: &view,
                         resolve_target: None,
+                        depth_slice: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                             store: wgpu::StoreOp::Store,
@@ -597,6 +600,7 @@ mod gpu_tests {
                     depth_stencil_attachment: None,
                     timestamp_writes: None,
                     occlusion_query_set: None,
+                    multiview_mask: None,
                 });
                 lines.draw(&mut pass, scratch.segments.len());
             }
@@ -621,9 +625,9 @@ mod gpu_tests {
             readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
                 tx.send(r).unwrap();
             });
-            device.poll(wgpu::PollType::Wait).unwrap();
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             rx.recv().unwrap().unwrap();
-            let mapped = readback.slice(..).get_mapped_range();
+            let mapped = readback.slice(..).get_mapped_range().expect("test readback should be mapped");
             let alpha: Vec<_> = (0..32)
                 .flat_map(|row| {
                     mapped[row * 256..row * 256 + 128]
@@ -648,7 +652,7 @@ mod gpu_tests {
             drop(mapped);
             readback.unmap();
             assert!(
-                device.pop_error_scope().await.is_none(),
+                validation.pop().await.is_none(),
                 "AA pipelines must validate on the app's GL backend"
             );
         });
@@ -657,9 +661,9 @@ mod gpu_tests {
     #[ignore = "requires a GL adapter; run explicitly with --ignored"]
     fn subdividing_thin_stroke_does_not_accumulate_opacity() {
         pollster::block_on(async {
-            let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 backends: wgpu::Backends::GL,
-                ..Default::default()
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
             });
             let adapter = instance
                 .request_adapter(&wgpu::RequestAdapterOptions::default())
@@ -672,7 +676,7 @@ mod gpu_tests {
                 })
                 .await
                 .unwrap();
-            device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let lines = AaLines::new(&device, 64, Target::Color);
             let _intensity = AaLines::new(&device, 4, Target::Intensity);
             let mut scratch = LineScratch::default();
@@ -715,6 +719,7 @@ mod gpu_tests {
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: &view,
                         resolve_target: None,
+                        depth_slice: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                             store: wgpu::StoreOp::Store,
@@ -723,6 +728,7 @@ mod gpu_tests {
                     depth_stencil_attachment: None,
                     timestamp_writes: None,
                     occlusion_query_set: None,
+                    multiview_mask: None,
                 });
                 lines.draw(&mut pass, scratch.segments.len());
             }
@@ -747,9 +753,9 @@ mod gpu_tests {
             readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
                 tx.send(r).unwrap();
             });
-            device.poll(wgpu::PollType::Wait).unwrap();
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             rx.recv().unwrap().unwrap();
-            let mapped = readback.slice(..).get_mapped_range();
+            let mapped = readback.slice(..).get_mapped_range().expect("test readback should be mapped");
             let alpha: Vec<_> = (0..32)
                 .flat_map(|row| {
                     mapped[row * 256..row * 256 + 128]
@@ -775,7 +781,7 @@ mod gpu_tests {
             drop(mapped);
             readback.unmap();
             assert!(
-                device.pop_error_scope().await.is_none(),
+                validation.pop().await.is_none(),
                 "AA pipelines must validate on the app's GL backend"
             );
         });

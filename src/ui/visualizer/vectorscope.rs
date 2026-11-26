@@ -371,15 +371,15 @@ impl CallbackTrait for VectorscopeVisualizerCallback {
 
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("vectorscope layout"),
-                bind_group_layouts: &[&bind_group_layout],
-                push_constant_ranges: &[],
+                bind_group_layouts: &[Some(&bind_group_layout)],
+                immediate_size: 0,
             });
 
             let compute_pipeline_layout =
                 device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some("Compute Pipeline Layout"),
-                    bind_group_layouts: &[&compute_bind_group_layout],
-                    push_constant_ranges: &[],
+                    bind_group_layouts: &[Some(&compute_bind_group_layout)],
+                    immediate_size: 0,
                 });
 
             let decay_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -497,6 +497,7 @@ impl PostEquiRender for VectorscopeVisualizerCallback {
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: &resources.intensity_texture_view,
                         resolve_target: None,
+                        depth_slice: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Load,
                             store: StoreOp::Store,
@@ -504,6 +505,7 @@ impl PostEquiRender for VectorscopeVisualizerCallback {
                     })],
                     depth_stencil_attachment: None,
                     occlusion_query_set: None,
+                    multiview_mask: None,
                     timestamp_writes: None,
                 });
 
@@ -588,6 +590,7 @@ impl PostEquiRender for VectorscopeVisualizerCallback {
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: args.window_surface_view,
                         resolve_target: None,
+                        depth_slice: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Load,
                             store: StoreOp::Store,
@@ -597,6 +600,7 @@ impl PostEquiRender for VectorscopeVisualizerCallback {
                     timestamp_writes: None,
                     label: Some("egui main render pass"),
                     occlusion_query_set: None,
+                    multiview_mask: None,
                 });
 
                 viewport(self.rect, args.screen_descriptor, &mut pass);

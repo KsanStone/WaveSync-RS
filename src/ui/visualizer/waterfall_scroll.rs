@@ -95,9 +95,9 @@ mod shader_tests {
         use crate::ui::visualizer::spectrogram::Uniforms;
         use wgpu::util::DeviceExt;
         pollster::block_on(async {
-            let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 backends: wgpu::Backends::GL,
-                ..Default::default()
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
             });
             let adapter = instance
                 .request_adapter(&wgpu::RequestAdapterOptions::default())
@@ -107,7 +107,7 @@ mod shader_tests {
                 .request_device(&wgpu::DeviceDescriptor::default())
                 .await
                 .unwrap();
-            device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let (history, history_view, history_ty) = crate::ui::create_texture(
                 "history test",
                 &device,
@@ -159,8 +159,8 @@ mod shader_tests {
             );
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: None,
-                bind_group_layouts: &[&layout, &gradient.layout],
-                push_constant_ranges: &[],
+                bind_group_layouts: &[Some(&layout), Some(&gradient.layout)],
+                immediate_size: 0,
             });
             let shader = crate::ui::gradient_texture::GradientTexture::shader(
                 &device,
@@ -244,6 +244,7 @@ mod shader_tests {
                                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                                     view: &view,
                                     resolve_target: None,
+                                    depth_slice: None,
                                     ops: wgpu::Operations {
                                         load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                                         store: wgpu::StoreOp::Store,
@@ -252,6 +253,7 @@ mod shader_tests {
                                 depth_stencil_attachment: None,
                                 timestamp_writes: None,
                                 occlusion_query_set: None,
+                                multiview_mask: None,
                             });
                             pass.set_pipeline(&pipeline);
                             pass.set_bind_group(0, &bind_group, &[]);
@@ -280,9 +282,9 @@ mod shader_tests {
                         readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
                             tx.send(r).unwrap();
                         });
-                        device.poll(wgpu::PollType::Wait).unwrap();
+                        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                         rx.recv().unwrap().unwrap();
-                        let bytes = readback.slice(..).get_mapped_range();
+                        let bytes = readback.slice(..).get_mapped_range().expect("test readback should be mapped");
                         // Newest is at top for vertical, at right for horizontal.
                         let newest = if vertical {
                             bytes[(width / 2 * 4) as usize]
@@ -309,7 +311,7 @@ mod shader_tests {
                     }
                 }
             }
-            assert!(device.pop_error_scope().await.is_none());
+            assert!(validation.pop().await.is_none());
         });
     }
 }

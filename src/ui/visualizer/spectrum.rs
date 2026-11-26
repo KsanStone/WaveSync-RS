@@ -305,8 +305,8 @@ impl CallbackTrait for SpectrumVisualizerCallback {
             let gradient = GradientTexture::new(device, GRADIENT_RESOLUTION);
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("spectrum layout"),
-                bind_group_layouts: &[&gradient.layout],
-                push_constant_ranges: &[],
+                bind_group_layouts: &[Some(&gradient.layout)],
+                immediate_size: 0,
             });
 
             self.visualizer.scratch.lock().unwrap().uniform_uploads = Default::default();
@@ -321,7 +321,7 @@ impl CallbackTrait for SpectrumVisualizerCallback {
                     Default::default(),
                     &[
                         VERTEX_2D_BUFFER_LAYOUT,
-                        wgpu::VertexBufferLayout {
+                        Some(wgpu::VertexBufferLayout {
                             array_stride: size_of::<BarInstanceData>() as wgpu::BufferAddress,
                             step_mode: wgpu::VertexStepMode::Instance,
                             attributes: &[
@@ -341,7 +341,7 @@ impl CallbackTrait for SpectrumVisualizerCallback {
                                     format: wgpu::VertexFormat::Float32,
                                 },
                             ],
-                        },
+                        }),
                     ],
                     "spectrum_bar_pipeline",
                 ),
@@ -352,7 +352,7 @@ impl CallbackTrait for SpectrumVisualizerCallback {
                     Default::default(),
                     &[
                         VERTEX_2D_BUFFER_LAYOUT,
-                        wgpu::VertexBufferLayout {
+                        Some(wgpu::VertexBufferLayout {
                             array_stride: 4 * size_of::<f32>() as wgpu::BufferAddress,
                             step_mode: wgpu::VertexStepMode::Instance,
                             attributes: &[wgpu::VertexAttribute {
@@ -360,7 +360,7 @@ impl CallbackTrait for SpectrumVisualizerCallback {
                                 shader_location: 1,
                                 format: wgpu::VertexFormat::Float32x4,
                             }],
-                        },
+                        }),
                     ],
                     "spectrum_line_fill_pipeline",
                 ),

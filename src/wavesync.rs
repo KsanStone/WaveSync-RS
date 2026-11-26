@@ -155,7 +155,7 @@ mod color_tests {
     fn dynamic_uses_one_artwork_accent_for_all_monochrome_graph_paths() {
         let accent = Color32::from_rgb(210, 130, 80);
         let visuals = WaveSyncVisuals {
-            theme: catppuccin_egui::FRAPPE,
+            theme: crate::themes::FRAPPE,
             color_mode: ColorMode::Dynamic,
             dynamic_accent: accent,
             dynamic_secondary: accent,
@@ -304,7 +304,7 @@ impl ColorMode {
 }
 
 pub struct WaveSyncVisuals {
-    theme: catppuccin_egui::Theme,
+    theme: crate::themes::Theme,
     color_mode: ColorMode,
     dynamic_accent: Color32,
     dynamic_secondary: Color32,
@@ -794,11 +794,14 @@ impl WaveSync {
 }
 
 impl AppHandler for WaveSync {
-    fn update(&mut self, ctx: &egui::Context) {
+    fn update(&mut self, root_ui: &mut egui::Ui) {
         profiling::scope!("ui.build");
+        let context = root_ui.ctx().clone();
+        let ctx = &context;
         let delta_t = self.last_update.elapsed().as_secs_f32();
         self.last_update = Instant::now();
-        catppuccin_egui::set_theme(ctx, self.visuals.theme);
+        crate::themes::set_theme(ctx, self.visuals.theme);
+        root_ui.set_style(ctx.global_style());
         {
             let data = self.data.read().unwrap();
             self.visuals.window_background = data.window_background;
@@ -827,18 +830,18 @@ impl AppHandler for WaveSync {
         let background = if self.visuals.translucent_background() {
             self.visuals.background_overlay()
         } else {
-            ctx.style().visuals.panel_fill
+            root_ui.visuals().panel_fill
         };
         ctx.layer_painter(egui::LayerId::background()).rect_filled(
-            ctx.screen_rect(),
+            ctx.viewport_rect(),
             0.0,
             background,
         );
-        let mut bottom_panel = egui::TopBottomPanel::bottom("bottom_bar").resizable(false);
+        let mut bottom_panel = egui::Panel::bottom("bottom_bar").resizable(false);
         if self.visuals.translucent_background() {
             bottom_panel = bottom_panel.frame(egui::Frame::default().fill(Color32::TRANSPARENT));
         }
-        bottom_panel.show(ctx, |ui| {
+        bottom_panel.show(root_ui, |ui| {
             profiling::scope!("ui.bottom_bar");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(snapshot) = ctx.data(|data| {
@@ -850,10 +853,9 @@ impl AppHandler for WaveSync {
                     ui.available_size(),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
-                        let mut height = 24.0;
-                        ui.ctx().fonts(|fonts| {
-                            height = fonts.row_height(&FontId::monospace(LOUDNESS_FONT_SIZE))
-                                * FREQ_LABEL_ROW_COUNT as f32;
+                        let height = ui.fonts_mut(|fonts| {
+                            fonts.row_height(&FontId::monospace(LOUDNESS_FONT_SIZE))
+                                * FREQ_LABEL_ROW_COUNT as f32
                         });
 
                         if ui
@@ -918,7 +920,7 @@ impl AppHandler for WaveSync {
         if self.visuals.translucent_background() {
             central_panel = central_panel.frame(egui::Frame::default().fill(Color32::TRANSPARENT));
         }
-        central_panel.show(ctx, |ui| {
+        central_panel.show(root_ui, |ui| {
             profiling::scope!("ui.visualizers_layout");
             if self.audio_service.get_active_audio_channels() == 1 {
                 self.mono_layout(ui, ctx);
