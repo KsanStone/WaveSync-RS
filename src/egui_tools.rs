@@ -13,6 +13,12 @@ pub struct EguiRenderer {
 }
 
 impl EguiRenderer {
+    pub(crate) fn staged_uploads(&self) -> &crate::ui::staged_upload::StagedUploads {
+        self.renderer
+            .callback_resources
+            .get()
+            .expect("staging uploads")
+    }
     pub fn context(&self) -> &Context {
         self.state.egui_ctx()
     }
@@ -36,7 +42,7 @@ impl EguiRenderer {
             None,
             Some(2 * 1024), // default dimension is 2048
         );
-        let egui_renderer = Renderer::new(
+        let mut egui_renderer = Renderer::new(
             device,
             output_color_format,
             RendererOptions {
@@ -45,6 +51,9 @@ impl EguiRenderer {
                 ..Default::default()
             },
         );
+        egui_renderer
+            .callback_resources
+            .insert(crate::ui::staged_upload::StagedUploads::new(device));
 
         EguiRenderer {
             state: egui_state,
@@ -99,6 +108,11 @@ impl EguiRenderer {
                 }
             }
         }
+        self.renderer
+            .callback_resources
+            .get::<crate::ui::staged_upload::StagedUploads>()
+            .unwrap()
+            .begin(device);
         let callback_commands = {
             profiling::scope!("egui.update_buffers_and_prepare_callbacks");
             self.renderer

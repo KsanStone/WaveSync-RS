@@ -720,7 +720,7 @@ impl App {
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
 
-        let measured = state.performance.begin(&state.device, &mut encoder);
+        let measured = state.performance.begin(&mut encoder);
         state.egui_renderer.context().data_mut(|data| {
             data.insert_temp(egui::Id::new("performance"), state.performance.snapshot())
         });
@@ -741,7 +741,7 @@ impl App {
                 self.window_background = requested_background;
             }
 
-            let callback_commands = state.egui_renderer.draw(
+            let mut callback_commands = state.egui_renderer.draw(
                 &state.device,
                 &state.queue,
                 &mut encoder,
@@ -752,6 +752,7 @@ impl App {
             );
 
             self.handler.post_egui(RenderArgs {
+                staged_uploads: state.egui_renderer.staged_uploads(),
                 encoder: &mut encoder,
                 window,
                 queue: &state.queue,
@@ -759,6 +760,7 @@ impl App {
                 window_surface_view: &surface_view,
                 screen_descriptor: &screen_descriptor,
             });
+            callback_commands.push(state.egui_renderer.staged_uploads().finish());
             callback_commands
         };
 

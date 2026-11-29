@@ -278,6 +278,7 @@ impl AaLines {
             pipeline,
         }
     }
+    #[cfg(test)]
     pub fn upload(&self, queue: &wgpu::Queue, segments: &[Segment]) {
         if segments.is_empty() {
             return;
@@ -289,6 +290,19 @@ impl AaLines {
             queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(segments))
         );
     }
+    pub fn upload_staged(
+        &self,
+        uploads: &super::staged_upload::StagedUploads,
+        segments: &[Segment],
+    ) {
+        assert!(std::mem::size_of_val(segments) as u64 <= self.instances.size());
+        crate::profile_upload!(
+            "upload.geometry",
+            "aa_line.segments",
+            uploads.write(&self.instances, bytemuck::cast_slice(segments))
+        );
+    }
+    #[cfg(test)]
     pub fn configure(
         &self,
         queue: &wgpu::Queue,
@@ -300,6 +314,27 @@ impl AaLines {
             cache,
             "aa_line.uniforms",
             queue,
+            &self.uniforms,
+            bytemuck::bytes_of(&Uniforms {
+                color,
+                viewport: [viewport[0].max(1.0), viewport[1].max(1.0)],
+                half_width: 0.5,
+                padding: 0.0
+            })
+        );
+    }
+
+    pub fn configure_staged(
+        &self,
+        uploads: &super::staged_upload::StagedUploads,
+        cache: &UniformUploads,
+        color: [f32; 4],
+        viewport: [f32; 2],
+    ) {
+        crate::upload_uniform_if_changed!(
+            staged cache,
+            "aa_line.uniforms",
+            uploads,
             &self.uniforms,
             bytemuck::bytes_of(&Uniforms {
                 color,
@@ -434,7 +469,9 @@ mod gpu_tests {
             let _intensity = AaLines::new(&device, 4, Target::Intensity);
             let mut scratch = LineScratch::default();
             scratch.polyline(&[[-0.8, 0.03], [0.8, 0.03]], [32.0, 32.0]);
-            lines.upload(&queue, &scratch.segments);
+            let uploads = crate::ui::staged_upload::StagedUploads::new(&device);
+            uploads.begin(&device);
+            lines.upload_staged(&uploads, &scratch.segments);
             lines.configure(
                 &queue,
                 &UniformUploads::default(),
@@ -498,14 +535,17 @@ mod gpu_tests {
                     depth_or_array_layers: 1,
                 },
             );
-            queue.submit(Some(encoder.finish()));
+            queue.submit([uploads.finish(), encoder.finish()]);
             let (tx, rx) = std::sync::mpsc::channel();
             readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
                 tx.send(r).unwrap();
             });
             device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             rx.recv().unwrap().unwrap();
-            let mapped = readback.slice(..).get_mapped_range().expect("test readback should be mapped");
+            let mapped = readback
+                .slice(..)
+                .get_mapped_range()
+                .expect("test readback should be mapped");
             let alpha: Vec<_> = (0..32)
                 .flat_map(|row| {
                     mapped[row * 256..row * 256 + 128]
@@ -627,7 +667,10 @@ mod gpu_tests {
             });
             device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             rx.recv().unwrap().unwrap();
-            let mapped = readback.slice(..).get_mapped_range().expect("test readback should be mapped");
+            let mapped = readback
+                .slice(..)
+                .get_mapped_range()
+                .expect("test readback should be mapped");
             let alpha: Vec<_> = (0..32)
                 .flat_map(|row| {
                     mapped[row * 256..row * 256 + 128]
@@ -755,7 +798,10 @@ mod gpu_tests {
             });
             device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             rx.recv().unwrap().unwrap();
-            let mapped = readback.slice(..).get_mapped_range().expect("test readback should be mapped");
+            let mapped = readback
+                .slice(..)
+                .get_mapped_range()
+                .expect("test readback should be mapped");
             let alpha: Vec<_> = (0..32)
                 .flat_map(|row| {
                     mapped[row * 256..row * 256 + 128]

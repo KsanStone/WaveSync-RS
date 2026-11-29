@@ -260,7 +260,6 @@ struct RenderResources {
     peak_line: AaLines,
     vertex_buffer: wgpu::Buffer,
     instance_buffer: wgpu::Buffer,
-    queue: Queue,
 }
 
 impl CallbackTrait for SpectrumVisualizerCallback {
@@ -367,7 +366,6 @@ impl CallbackTrait for SpectrumVisualizerCallback {
                 vertex_buffer,
                 instance_buffer,
                 gradient,
-                queue: queue.clone(),
             })
         }
         if let Some(resources) = resources.as_ref() {
@@ -380,7 +378,7 @@ impl CallbackTrait for SpectrumVisualizerCallback {
         &self,
         info: PaintCallbackInfo,
         render_pass: &mut RenderPass<'static>,
-        _callback_resources: &CallbackResources,
+        callback_resources: &CallbackResources,
     ) {
         profiling::scope!("spectrum.paint");
         let resources = self.visualizer.render_resources.lock().unwrap();
@@ -596,11 +594,13 @@ impl CallbackTrait for SpectrumVisualizerCallback {
                 crate::profile_upload!(
                     "upload.geometry",
                     "spectrum.instance_buffer.line_fill",
-                    resources.queue.write_buffer(
-                        &resources.instance_buffer,
-                        0,
-                        bytemuck::cast_slice(vertex_array),
-                    )
+                    callback_resources
+                        .get::<crate::ui::staged_upload::StagedUploads>()
+                        .expect("staging uploads")
+                        .write(
+                            &resources.instance_buffer,
+                            bytemuck::cast_slice(vertex_array),
+                        )
                 );
                 render_pass.set_vertex_buffer(0, resources.vertex_buffer.slice(..));
                 render_pass.set_vertex_buffer(1, resources.instance_buffer.slice(..));
@@ -613,11 +613,12 @@ impl CallbackTrait for SpectrumVisualizerCallback {
                         info.viewport.height() * info.pixels_per_point,
                     ];
                     outline.thin_polyline(position_data, viewport);
-                    resources
-                        .outline
-                        .upload(&resources.queue, &outline.segments);
-                    resources.outline.configure(
-                        &resources.queue,
+                    resources.outline.upload_staged(
+                        callback_resources.get().expect("staging uploads"),
+                        &outline.segments,
+                    );
+                    resources.outline.configure_staged(
+                        callback_resources.get().expect("staging uploads"),
                         uniform_uploads,
                         self.color_end.to_normalized_gamma_f32(),
                         viewport,
@@ -638,11 +639,13 @@ impl CallbackTrait for SpectrumVisualizerCallback {
                 crate::profile_upload!(
                     "upload.geometry",
                     "spectrum.instance_buffer.bars",
-                    resources.queue.write_buffer(
-                        &resources.instance_buffer,
-                        0,
-                        bytemuck::cast_slice(instance_data),
-                    )
+                    callback_resources
+                        .get::<crate::ui::staged_upload::StagedUploads>()
+                        .expect("staging uploads")
+                        .write(
+                            &resources.instance_buffer,
+                            bytemuck::cast_slice(instance_data),
+                        )
                 );
                 render_pass.set_vertex_buffer(0, resources.vertex_buffer.slice(..));
                 render_pass.set_vertex_buffer(1, resources.instance_buffer.slice(..));
@@ -676,11 +679,12 @@ impl CallbackTrait for SpectrumVisualizerCallback {
                             crate::ui::aa_line::Segment::horizontal_cap(w[0][0], w[1][0], w[0][1])
                         }));
                 }
-                resources
-                    .peak_line
-                    .upload(&resources.queue, &peak_line.segments);
-                resources.peak_line.configure(
-                    &resources.queue,
+                resources.peak_line.upload_staged(
+                    callback_resources.get().expect("staging uploads"),
+                    &peak_line.segments,
+                );
+                resources.peak_line.configure_staged(
+                    callback_resources.get().expect("staging uploads"),
                     peak_uniform_uploads,
                     self.highlight_color.to_normalized_gamma_f32(),
                     viewport,

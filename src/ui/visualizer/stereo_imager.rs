@@ -89,7 +89,6 @@ impl Default for StereoImagerVisualizerSettings {
 
 struct RenderResources {
     gradient: GradientTexture,
-    queue: wgpu::Queue,
     line: AaLines,
     peak_line: AaLines,
     fill_vertex_buffer: wgpu::Buffer,
@@ -244,7 +243,6 @@ impl CallbackTrait for StereoImagerVisualizerCallback {
             self.visualizer.scratch.lock().unwrap().uniform_uploads = Default::default();
             self.visualizer.scratch.lock().unwrap().peak_uniform_uploads = Default::default();
             *resources = Some(RenderResources {
-                queue: queue.clone(),
                 line: AaLines::new(device, DIRECTION_BINS * 2, Target::Color),
                 peak_line: AaLines::new(device, DIRECTION_BINS * 2, Target::Color),
                 fill_vertex_buffer: fill_buffer,
@@ -272,7 +270,7 @@ impl CallbackTrait for StereoImagerVisualizerCallback {
         &self,
         info: PaintCallbackInfo,
         render_pass: &mut egui_wgpu::wgpu::RenderPass<'static>,
-        _callback_resources: &egui_wgpu::CallbackResources,
+        callback_resources: &egui_wgpu::CallbackResources,
     ) {
         profiling::scope!("stereo_imager.paint");
         let resources = self.visualizer.render_resources.lock().unwrap();
@@ -280,7 +278,6 @@ impl CallbackTrait for StereoImagerVisualizerCallback {
         if let Some(resources) = resources.as_ref() {
             let last_written = self.visualizer.last_written.load(Ordering::Relaxed);
             let written = self.visualizer.audio_service.get_samples_written();
-            let queue = &resources.queue;
             let to_read = written
                 .saturating_sub(last_written)
                 .min(MAX_SAMPLES_TO_READ_PER_FRAME as u64);
@@ -459,16 +456,20 @@ impl CallbackTrait for StereoImagerVisualizerCallback {
             crate::profile_upload!(
                 "upload.geometry",
                 "stereo_imager.fill_vertex_buffer",
-                queue.write_buffer(
-                    &resources.fill_vertex_buffer,
-                    0,
-                    bytemuck::cast_slice(tri_vertices),
-                )
+                callback_resources
+                    .get::<crate::ui::staged_upload::StagedUploads>()
+                    .expect("staging uploads")
+                    .write(
+                        &resources.fill_vertex_buffer,
+                        bytemuck::cast_slice(tri_vertices),
+                    )
             );
             crate::upload_uniform_if_changed!(
-                *uniform_uploads,
+                staged * uniform_uploads,
                 "stereo_imager.fill_uniform_buffer",
-                queue,
+                callback_resources
+                    .get::<crate::ui::staged_upload::StagedUploads>()
+                    .expect("staging uploads"),
                 &resources.fill_uniform_buffer,
                 bytemuck::bytes_of(&FillUniforms {
                     gradient_center: [gl_center.x, gl_center.y],
@@ -488,9 +489,12 @@ impl CallbackTrait for StereoImagerVisualizerCallback {
                 info.viewport.height() * info.pixels_per_point,
             ];
             line.polyline(vertices, viewport);
-            resources.line.upload(queue, &line.segments);
-            resources.line.configure(
-                queue,
+            resources.line.upload_staged(
+                callback_resources.get().expect("staging uploads"),
+                &line.segments,
+            );
+            resources.line.configure_staged(
+                callback_resources.get().expect("staging uploads"),
                 uniform_uploads,
                 self.color_end.to_normalized_gamma_f32(),
                 viewport,
@@ -498,9 +502,12 @@ impl CallbackTrait for StereoImagerVisualizerCallback {
             resources.line.draw(render_pass, line.segments.len());
             if peak_settings.enabled {
                 peak_line.polyline(peak_vertices, viewport);
-                resources.peak_line.upload(queue, &peak_line.segments);
-                resources.peak_line.configure(
-                    queue,
+                resources.peak_line.upload_staged(
+                    callback_resources.get().expect("staging uploads"),
+                    &peak_line.segments,
+                );
+                resources.peak_line.configure_staged(
+                    callback_resources.get().expect("staging uploads"),
                     peak_uniform_uploads,
                     self.highlight_color.to_normalized_gamma_f32(),
                     viewport,

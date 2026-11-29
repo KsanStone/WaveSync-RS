@@ -191,14 +191,13 @@ struct RenderResources {
     blit_bind_group: wgpu::BindGroup,
     compute_bind_group: wgpu::BindGroup,
     decay_pipeline: wgpu::ComputePipeline,
-    queue: Queue,
 }
 
 impl CallbackTrait for VectorscopeVisualizerCallback {
     fn prepare(
         &self,
         device: &Device,
-        queue: &Queue,
+        _queue: &Queue,
         screen_descriptor: &ScreenDescriptor,
         _egui_encoder: &mut CommandEncoder,
         _resources: &mut CallbackResources,
@@ -410,7 +409,6 @@ impl CallbackTrait for VectorscopeVisualizerCallback {
                 uniform_buffer,
                 blit_bind_group,
                 compute_bind_group,
-                queue: queue.clone(),
             })
         }
         vec![]
@@ -434,7 +432,6 @@ impl PostEquiRender for VectorscopeVisualizerCallback {
         let resources = self.visualizer.render_resources.lock().unwrap();
         let plot_data = self.visualizer.get_plot_data().expect_xy();
         if let Some(resources) = resources.as_ref() {
-            let queue = &resources.queue;
             let audio_service = &self.visualizer.audio_service;
             let last_written = &self.visualizer.last_written;
             let mut last = self.visualizer.last_draw.lock().unwrap();
@@ -456,9 +453,9 @@ impl PostEquiRender for VectorscopeVisualizerCallback {
             let sample_rate = audio_service.get_source().sample_rate.max(1) as f32;
             let uniform_uploads = self.visualizer.uniform_uploads.lock().unwrap();
             crate::upload_uniform_if_changed!(
-                *uniform_uploads,
+                staged * uniform_uploads,
                 "vectorscope.uniform_buffer",
-                queue,
+                args.staged_uploads,
                 &resources.uniform_buffer,
                 bytemuck::bytes_of(&Uniforms {
                     fill_color: self.color.to_normalized_gamma_f32(),
@@ -566,9 +563,9 @@ impl PostEquiRender for VectorscopeVisualizerCallback {
                         }
                     }
 
-                    resources.line.upload(queue, &segments);
-                    resources.line.configure(
-                        queue,
+                    resources.line.upload_staged(args.staged_uploads, &segments);
+                    resources.line.configure_staged(
+                        args.staged_uploads,
                         &uniform_uploads,
                         [1.0; 4],
                         [

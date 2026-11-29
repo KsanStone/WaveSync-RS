@@ -79,7 +79,9 @@ impl WaveformVisualizer {
 }
 
 impl Visualizer for WaveformVisualizer {
-    fn min_canvas_size(&self) -> egui::Vec2 { egui::vec2(64.0, 24.0) }
+    fn min_canvas_size(&self) -> egui::Vec2 {
+        egui::vec2(64.0, 24.0)
+    }
 
     fn get_plot_data(&self) -> PlotData {
         let range = self.data.read().unwrap().waveform_settings.range;
@@ -136,7 +138,6 @@ impl WaveformVisualizerCallback {
 }
 
 struct RenderResources {
-    queue: wgpu::Queue,
     line: AaLines,
 }
 
@@ -144,7 +145,7 @@ impl CallbackTrait for WaveformVisualizerCallback {
     fn prepare(
         &self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        _queue: &wgpu::Queue,
         _screen: &ScreenDescriptor,
         _encoder: &mut wgpu::CommandEncoder,
         _resources: &mut CallbackResources,
@@ -155,7 +156,6 @@ impl CallbackTrait for WaveformVisualizerCallback {
         if resources.is_none() {
             self.visualizer.scratch.lock().unwrap().uniform_uploads = Default::default();
             *resources = Some(RenderResources {
-                queue: queue.clone(),
                 line: AaLines::new(device, MAX_LINE_SEGMENTS, Target::Color),
             });
         }
@@ -166,7 +166,7 @@ impl CallbackTrait for WaveformVisualizerCallback {
         &self,
         info: PaintCallbackInfo,
         render_pass: &mut wgpu::RenderPass<'static>,
-        _resources: &CallbackResources,
+        callback_resources: &CallbackResources,
     ) {
         profiling::scope!("waveform.paint");
         let channel = self.visualizer.channel;
@@ -176,7 +176,6 @@ impl CallbackTrait for WaveformVisualizerCallback {
         let plot_data = self.visualizer.get_plot_data().expect_xy();
         let resources = self.visualizer.render_resources.lock().unwrap();
         if let Some(resources) = resources.as_ref() {
-            let queue = &resources.queue;
             let half_buffer_size = (MAX_LINE_SEGMENTS / 2) as u32;
             let buffer_size = MAX_LINE_SEGMENTS as u32;
 
@@ -244,9 +243,12 @@ impl CallbackTrait for WaveformVisualizerCallback {
                 info.viewport.height() * info.pixels_per_point,
             ];
             line.polyline(vertices, viewport);
-            resources.line.upload(queue, &line.segments);
-            resources.line.configure(
-                queue,
+            resources.line.upload_staged(
+                callback_resources.get().expect("staging uploads"),
+                &line.segments,
+            );
+            resources.line.configure_staged(
+                callback_resources.get().expect("staging uploads"),
                 uniform_uploads,
                 self.color.to_normalized_gamma_f32(),
                 viewport,

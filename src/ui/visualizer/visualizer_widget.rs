@@ -12,6 +12,7 @@ use wgpu::{CommandEncoder, Device, Queue, TextureView};
 use winit::window::Window;
 
 pub struct RenderArgs<'a> {
+    pub(crate) staged_uploads: &'a crate::ui::staged_upload::StagedUploads,
     pub encoder: &'a mut CommandEncoder,
     pub window: &'a Window,
     pub queue: &'a Queue,

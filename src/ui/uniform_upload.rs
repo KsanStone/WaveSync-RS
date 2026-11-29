@@ -24,6 +24,11 @@ impl UniformUploads {
 /// Compare the final uniform bytes and profile only writes that actually happen.
 #[macro_export]
 macro_rules! upload_uniform_if_changed {
+    (staged $cache:expr, $name:literal, $uploads:expr, $buffer:expr, $bytes:expr) => {
+        $cache.if_changed($name, $bytes, |bytes| {
+            $crate::profile_upload!("upload.uniform", $name, $uploads.write($buffer, bytes));
+        })
+    };
     ($cache:expr, $name:literal, $queue:expr, $buffer:expr, $bytes:expr) => {
         $cache.if_changed($name, $bytes, |bytes| {
             $crate::profile_upload!(

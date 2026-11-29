@@ -123,7 +123,7 @@ impl CallbackTrait for ExtendedWaveformVisualizerCallback {
     fn prepare(
         &self,
         device: &Device,
-        queue: &Queue,
+        _queue: &Queue,
         _screen_descriptor: &ScreenDescriptor,
         _egui_encoder: &mut CommandEncoder,
         _callback_resources: &mut CallbackResources,
@@ -191,7 +191,6 @@ impl CallbackTrait for ExtendedWaveformVisualizerCallback {
                 cache.uniform_uploads = Default::default();
             }
             *resources = Some(RenderResources {
-                queue: queue.clone(),
                 columns,
                 vertices,
                 uniforms,
@@ -207,7 +206,7 @@ impl CallbackTrait for ExtendedWaveformVisualizerCallback {
         &self,
         info: PaintCallbackInfo,
         render_pass: &mut RenderPass<'static>,
-        _callback_resources: &CallbackResources,
+        callback_resources: &CallbackResources,
     ) {
         profiling::scope!("extended_waveform.paint");
         if let Some(resources) = self.visualizer.render_resources.lock().unwrap().as_ref() {
@@ -252,21 +251,27 @@ impl CallbackTrait for ExtendedWaveformVisualizerCallback {
                 crate::profile_upload!(
                     "upload.geometry",
                     "extended_waveform.new_columns",
-                    resources.queue.write_buffer(
-                        &resources.columns,
-                        (columns.upload_start * size_of::<[f32; 4]>()) as u64,
-                        bytemuck::cast_slice(&columns.pending[..first_count]),
-                    )
+                    callback_resources
+                        .get::<crate::ui::staged_upload::StagedUploads>()
+                        .expect("staging uploads")
+                        .write_at(
+                            &resources.columns,
+                            (columns.upload_start * size_of::<[f32; 4]>()) as u64,
+                            bytemuck::cast_slice(&columns.pending[..first_count]),
+                        )
                 );
                 if first_count < columns.pending.len() {
                     crate::profile_upload!(
                         "upload.geometry",
                         "extended_waveform.wrapped_columns",
-                        resources.queue.write_buffer(
-                            &resources.columns,
-                            0,
-                            bytemuck::cast_slice(&columns.pending[first_count..]),
-                        )
+                        callback_resources
+                            .get::<crate::ui::staged_upload::StagedUploads>()
+                            .expect("staging uploads")
+                            .write_at(
+                                &resources.columns,
+                                0,
+                                bytemuck::cast_slice(&columns.pending[first_count..]),
+                            )
                     );
                 }
             }
@@ -311,9 +316,9 @@ impl CallbackTrait for ExtendedWaveformVisualizerCallback {
                 .max(1.0) as u64;
             let grid_origin = (written / chunk as u64 % grid_step) as f32;
             crate::upload_uniform_if_changed!(
-                cache.uniform_uploads,
+                staged cache.uniform_uploads,
                 "extended_waveform.uniforms",
-                resources.queue,
+                callback_resources.get::<crate::ui::staged_upload::StagedUploads>().expect("staging uploads"),
                 &resources.uniforms,
                 bytemuck::bytes_of(&Uniforms {
                     sample_color: self.sample_line_color.to_normalized_gamma_f32(),
@@ -397,7 +402,6 @@ struct WaveformCache {
     uniform_uploads: crate::ui::uniform_upload::UniformUploads,
 }
 struct RenderResources {
-    queue: Queue,
     columns: wgpu::Buffer,
     vertices: wgpu::Buffer,
     uniforms: wgpu::Buffer,
@@ -607,7 +611,10 @@ mod gpu_tests {
                 });
                 device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                 rx.recv().unwrap().unwrap();
-                let mapped = readback.slice(..).get_mapped_range().expect("test readback should be mapped");
+                let mapped = readback
+                    .slice(..)
+                    .get_mapped_range()
+                    .expect("test readback should be mapped");
                 let pixels: Vec<u8> = (0..33)
                     .flat_map(|y| mapped[y * 256..y * 256 + 17 * 4].iter().copied())
                     .collect();

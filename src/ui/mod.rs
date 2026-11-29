@@ -11,6 +11,7 @@ pub(crate) mod gradient_texture;
 pub mod loudness_indicator;
 pub mod plot;
 pub(crate) mod uniform_upload;
+pub(crate) mod staged_upload;
 pub(crate) mod vec_cache;
 pub mod visualizer;
 

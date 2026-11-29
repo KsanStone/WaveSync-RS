@@ -367,7 +367,7 @@ impl CallbackTrait for SpectrogramVisualizerCallback {
         &self,
         info: PaintCallbackInfo,
         render_pass: &mut RenderPass<'static>,
-        _callback_resources: &CallbackResources,
+        callback_resources: &CallbackResources,
     ) {
         profiling::scope!("spectrogram.paint");
         let resources = self.visualizer.rendering_resources.lock().unwrap();
@@ -454,9 +454,11 @@ impl CallbackTrait for SpectrogramVisualizerCallback {
                 self.visualizer.audio_service.get_fft_rate() as f64,
             );
             crate::upload_uniform_if_changed!(
-                *uniform_uploads,
+                staged * uniform_uploads,
                 "spectrogram.uniform_buffer",
-                queue,
+                callback_resources
+                    .get::<crate::ui::staged_upload::StagedUploads>()
+                    .expect("staging uploads"),
                 &resources.uniform_buffer,
                 bytemuck::cast_slice(&[Uniforms {
                     width: viewport_width as i32,
@@ -494,11 +496,13 @@ impl CallbackTrait for SpectrogramVisualizerCallback {
                 crate::profile_upload!(
                     "upload.mapping",
                     "spectrogram.pos_mapping_buffer",
-                    queue.write_buffer(
-                        &resources.pos_mapping_buffer,
-                        0,
-                        bytemuck::cast_slice(mapping.as_slice()),
-                    )
+                    callback_resources
+                        .get::<crate::ui::staged_upload::StagedUploads>()
+                        .expect("staging uploads")
+                        .write(
+                            &resources.pos_mapping_buffer,
+                            bytemuck::cast_slice(mapping.as_slice()),
+                        )
                 );
             }
 
